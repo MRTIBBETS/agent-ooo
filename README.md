@@ -105,6 +105,19 @@ ooo init-skill --stdout
 
 The `ooo hook check` gate verifies `.agent-ooo/` checkpoint canaries (when present), scans `.agent-ooo/` artifacts, unpushed git commit diffs, staged/unstaged tracked diffs, and bounded untracked files for leaked credentials, and blocks `git push` unless `--warn-only` is active. The generated skill teaches agents when to book each treatment (`checkin`, `detox`, `spa`, `discharge`, `export`) and provides harness configuration examples for Antigravity, Claude Code, Cursor, Codex CLI, and Git lifecycle hooks.
 
+### GitHub Actions CI gate
+
+Run the same canary and secret hygiene gate on pull requests and pushes using the composite GitHub Action:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0 # Needed so PR base..head commit ranges resolve locally
+- uses: mrtibbets/agent-ooo@main
+```
+
+Optional inputs: `warn-only` (`"false"`), `version` (`"latest"` or a release tag such as `"v0.3.0"`), `range` (explicit commit range or SHA), `path` (`"."`), and `binary-path` (skip download when using a prebuilt `ooo` binary). Pin `@v0.4.0` once released. The step exports an `outcome` output (`PASS`, `WARN`, or `BLOCK`) and writes a sanitized summary to `$GITHUB_STEP_SUMMARY`.
+
 ## Self-care via MCP (`agent-ooo-mcp`)
 
 Agents can also check themselves into the spa. `agent-ooo-mcp` exposes the same 6 commands over standard I/O using the Model Context Protocol (JSON-RPC 2.0), so any MCP-capable agent can audit its own transcripts for leaked credentials, inspect checkpoints, or export sanitized handoffs as a native tool call.

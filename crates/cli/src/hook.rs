@@ -490,4 +490,48 @@ mod tests {
         assert_eq!(warned.outcome, GateOutcome::Warn);
         assert_eq!(warned.secret_leaks.len(), 1);
     }
+
+    #[test]
+    fn test_run_hook_check_with_explicit_range() {
+        let dir = TempDir::new().unwrap();
+        run_git(dir.path(), &["init"]);
+        run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+        run_git(dir.path(), &["config", "user.name", "Test"]);
+
+        std::fs::write(dir.path().join("app.rs"), "pub fn init() {}\n").unwrap();
+        run_git(dir.path(), &["add", "app.rs"]);
+        run_git(dir.path(), &["commit", "-m", "base"]);
+        let base_out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git rev-parse should execute");
+        assert!(base_out.status.success());
+        let base_sha = String::from_utf8_lossy(&base_out.stdout).trim().to_string();
+
+        let dummy_ant = concat!("sk-ant-", "api03-AbCdEfGhIjKlMnOpQrStUvWx");
+        std::fs::write(
+            dir.path().join("app.rs"),
+            format!("pub fn init() {{ let _k = \"{dummy_ant}\"; }}\n"),
+        )
+        .unwrap();
+        run_git(dir.path(), &["add", "app.rs"]);
+        run_git(dir.path(), &["commit", "-m", "add secret"]);
+        let head_out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .expect("git rev-parse should execute");
+        assert!(head_out.status.success());
+        let head_sha = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+
+        let range = format!("{base_sha}..{head_sha}");
+        let blocked = run_hook_check(dir.path(), false, Some(&range), false);
+        assert!(blocked.is_err());
+
+        let warned = run_hook_check(dir.path(), true, Some(&range), false).unwrap();
+        assert_eq!(warned.outcome, GateOutcome::Warn);
+        assert_eq!(warned.secret_leaks.len(), 1);
+        assert_eq!(warned.secret_leaks[0].secret_type, "anthropic_api_key");
+    }
 }

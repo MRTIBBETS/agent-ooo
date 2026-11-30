@@ -238,6 +238,15 @@ Install a fast pre-push canary and secret hygiene gate that prevents pushing bro
    fi
    ```
 4. Any `git push` will automatically execute the `.agent-ooo/` canary suite (when a checkpoint exists) and scan unpushed commits, tracked diffs, `.agent-ooo/` artifacts, and untracked files for leaked credentials before pushing.
+5. For CI enforcement on pull requests and pushes, add the reusable composite GitHub Action to your workflow (use `fetch-depth: 0` so PR commit ranges resolve locally):
+   ```yaml
+   - uses: actions/checkout@v4
+     with:
+       fetch-depth: 0
+   - uses: mrtibbets/agent-ooo@main
+     with:
+       warn-only: "false"
+   ```
 
 ## 3. Best practices for autonomous agents
 

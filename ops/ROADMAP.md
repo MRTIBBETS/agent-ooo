@@ -29,7 +29,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
 
 ## Phase C: Distribution, CI gate, & fleet observability (`v0.3.x` -> `v0.4.0`)
 
-- [ ] **C1. GitHub Actions CI Workflow & Reusable PR Action (`.github/workflows/ci.yml` + `action.yml`) (`Cycle 8`):**
+- [x] **C1. GitHub Actions CI Workflow & Reusable PR Action (`.github/workflows/ci.yml` + `action.yml`) (`Cycle 8`):**
   - Add automated PR and `main` push CI (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, em-dash gate) plus a composite `action.yml` (`ooo hook check`) so external repositories can enforce agent canary and secret gates in CI with two lines of YAML.
 - [ ] **C2. Machine-Wide Fleet Vitals & Token FinOps Rollup (`ooo checkin --all [--json]`) (`Cycle 9`):**
   - Aggregate session counts, Guest Condition distribution, average/max Rot Index, model tier mix, and cumulative API token + estimated USD spend across all 7 harnesses on the host in `< 100 ms` (with CLI `--all` / `--json` and MCP `all_sessions: true` parity).

@@ -21,6 +21,7 @@ Agent OOO is a fast, local Rust CLI that inspects and cleans AI agent transcript
 * `/crates/cli`: The command line interface using `clap`. Exposed as `agent-ooo` and the alias `ooo` (`spa`, `checkin` with `--card` shareable ANSI vitals card rendering and `--doctor` Schema Drift Doctor diagnostics, `detox` with `--all` and `--redact-in-place --backup`, `reset`, `discharge`, `export`, `update`, `init-skill` with alias `init-hooks`, `hook` with `install [--warn-only]`, `uninstall`, `status`, and `check`, and global `-y` / `--latest` non-interactive flag).
 * `/crates/mcp`: Lightweight stdio Model Context Protocol (MCP) server (`agent-ooo-mcp`) exposing the same 6 core commands as the CLI (`spa`, `checkin` including `list_sessions` and `doctor: true`, `detox`, `reset`, `discharge`, `export`) over JSON-RPC 2.0.
 * `/skills/agent-ooo`: Turnkey Agent Skill bundle (`SKILL.md`) providing operational triggers (`checkin`, `detox`, `spa`, `discharge`, `export`), harness setup guides for Antigravity, Claude Code, Cursor, OpenAI Codex CLI, and git lifecycle hooks (`.git/hooks/pre-push`).
+* `.github/workflows/ci.yml` & `action.yml`: GitHub Actions CI workflow (formatting, clippy, workspace tests, em-dash ban, and self-dogfooding) plus a reusable composite GitHub Action (`ooo hook check`) for pull request and push canary gates.
 
 ## Operational rules
 

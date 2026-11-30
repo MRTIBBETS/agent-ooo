@@ -1,0 +1,184 @@
+name: "Agent OOO Canary Gate"
+description: "Run Agent OOO checkpoint canaries and secret hygiene checks in CI."
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  version:
+    description: "Agent OOO release tag to install (e.g. v0.3.0 or latest)."
+    required: false
+    default: "latest"
+  warn-only:
+    description: "Report findings as warnings without failing the step."
+    required: false
+    default: "false"
+  range:
+    description: "Explicit git commit range or SHA to scan (e.g. origin/main..HEAD)."
+    required: false
+    default: ""
+  path:
+    description: "Workspace directory to inspect."
+    required: false
+    default: "."
+  binary-path:
+    description: "Optional path to a prebuilt ooo binary (skips release download)."
+    required: false
+    default: ""
+
+outputs:
+  outcome:
+    description: "Gate outcome (PASS, WARN, or BLOCK)."
+    value: ${{ steps.run-gate.outputs.outcome }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve or install ooo binary
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_BINARY_PATH: ${{ inputs.binary-path }}
+      run: |
+        set -euo pipefail
+
+        if [ -n "$INPUT_BINARY_PATH" ]; then
+          if [ ! -f "$INPUT_BINARY_PATH" ]; then
+            echo "Error: binary-path '${INPUT_BINARY_PATH}' does not exist." >&2
+            exit 1
+          fi
+          if [ ! -x "$INPUT_BINARY_PATH" ]; then
+            echo "Error: binary-path '${INPUT_BINARY_PATH}' is not executable." >&2
+            exit 1
+          fi
+          ABS_BIN="$(cd "$(dirname "$INPUT_BINARY_PATH")" && pwd)/$(basename "$INPUT_BINARY_PATH")"
+          echo "ooo_bin=${ABS_BIN}" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        OS="$(uname -s)"
+        ARCH="$(uname -m)"
+        case "${OS}:${ARCH}" in
+          Linux:x86_64)
+            ARCHIVE="agent-ooo-x86_64-unknown-linux-gnu.tar.gz"
+            ;;
+          Darwin:arm64)
+            ARCHIVE="agent-ooo-aarch64-apple-darwin.tar.gz"
+            ;;
+          *)
+            echo "Error: unsupported runner platform ${OS}/${ARCH}. Release archives are published for Linux/x86_64 and Darwin/arm64; pass inputs.binary-path for custom targets." >&2
+            exit 1
+            ;;
+        esac
+
+        VERSION="${INPUT_VERSION:-latest}"
+        if [[ ! "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          echo "Error: invalid version '${VERSION}'. Only alphanumeric characters, dots, underscores, and hyphens are allowed." >&2
+          exit 1
+        fi
+
+        if [ "$VERSION" = "latest" ]; then
+          URL="https://github.com/mrtibbets/agent-ooo/releases/latest/download/${ARCHIVE}"
+        else
+          TAG="v${VERSION#v}"
+          URL="https://github.com/mrtibbets/agent-ooo/releases/download/${TAG}/${ARCHIVE}"
+        fi
+
+        BIN_DIR="${RUNNER_TEMP}/agent-ooo-bin"
+        ARCHIVE_PATH="${RUNNER_TEMP}/${ARCHIVE}"
+        mkdir -p "$BIN_DIR"
+
+        curl -fsSL "$URL" -o "$ARCHIVE_PATH"
+        tar -xzf "$ARCHIVE_PATH" -C "$BIN_DIR"
+        rm -f "$ARCHIVE_PATH"
+
+        if [ ! -f "${BIN_DIR}/ooo" ]; then
+          echo "Error: downloaded archive did not contain an 'ooo' binary." >&2
+          exit 1
+        fi
+        chmod +x "${BIN_DIR}/ooo"
+        echo "ooo_bin=${BIN_DIR}/ooo" >> "$GITHUB_OUTPUT"
+
+    - name: Run Agent OOO canary gate
+      id: run-gate
+      shell: bash
+      env:
+        OOO_BIN: ${{ steps.install.outputs.ooo_bin }}
+        INPUT_WARN_ONLY: ${{ inputs.warn-only }}
+        INPUT_RANGE: ${{ inputs.range }}
+        INPUT_PATH: ${{ inputs.path }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        GH_BEFORE_SHA: ${{ github.event.before }}
+        GH_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+
+        WORK_PATH="${INPUT_PATH:-.}"
+        ARGS=(hook check)
+
+        WARN_ONLY_LOWER="$(printf '%s' "$INPUT_WARN_ONLY" | tr '[:upper:]' '[:lower:]')"
+        if [ "$WARN_ONLY_LOWER" = "true" ]; then
+          ARGS+=(--warn-only)
+        fi
+
+        if [ -n "$INPUT_PATH" ] && [ "$INPUT_PATH" != "." ]; then
+          ARGS+=(--path "$INPUT_PATH")
+        fi
+
+        TRIMMED_RANGE="$(printf '%s' "$INPUT_RANGE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        if [ -n "$TRIMMED_RANGE" ]; then
+          ARGS+=(--range "$TRIMMED_RANGE")
+        elif [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ] \
+          && git -C "$WORK_PATH" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null \
+          && git -C "$WORK_PATH" cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+          ARGS+=(--range "${PR_BASE_SHA}..${PR_HEAD_SHA}")
+        elif [ -n "$PR_HEAD_SHA" ] \
+          && git -C "$WORK_PATH" cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+          ARGS+=(--range "$PR_HEAD_SHA")
+        elif [ -n "$GH_BEFORE_SHA" ] \
+          && [ "$GH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+          && [ -n "$GH_SHA" ] \
+          && git -C "$WORK_PATH" cat-file -e "${GH_BEFORE_SHA}^{commit}" 2>/dev/null \
+          && git -C "$WORK_PATH" cat-file -e "${GH_SHA}^{commit}" 2>/dev/null; then
+          ARGS+=(--range "${GH_BEFORE_SHA}..${GH_SHA}")
+        fi
+
+        LOG_FILE="${RUNNER_TEMP}/ooo-gate.log"
+        set +e
+        "$OOO_BIN" "${ARGS[@]}" > "$LOG_FILE"
+        STATUS=$?
+        set -e
+        cat "$LOG_FILE"
+
+        CLEAN_LOG="$(sed -E $'s/\x1B\\[[0-9;]*[[:alpha:]]//g' "$LOG_FILE")"
+        if printf '%s\n' "$CLEAN_LOG" | grep -q '\[CANARY GATE\] BLOCK'; then
+          OUTCOME="BLOCK"
+        elif printf '%s\n' "$CLEAN_LOG" | grep -q '\[CANARY GATE\] WARN'; then
+          OUTCOME="WARN"
+        elif printf '%s\n' "$CLEAN_LOG" | grep -q '\[CANARY GATE\] PASS'; then
+          OUTCOME="PASS"
+        elif [ "$STATUS" -ne 0 ]; then
+          OUTCOME="BLOCK"
+        else
+          OUTCOME="PASS"
+        fi
+
+        echo "outcome=${OUTCOME}" >> "$GITHUB_OUTPUT"
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          {
+            echo "### Agent OOO Canary Gate: ${OUTCOME}"
+            echo ""
+            echo '```text'
+            if [ -n "$CLEAN_LOG" ]; then
+              printf '%s\n' "$CLEAN_LOG"
+            else
+              echo "(no stdout output; exit status ${STATUS})"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        exit "$STATUS"
