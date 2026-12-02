@@ -25,14 +25,22 @@ What it returns:
 * **Guest condition and rot index:** Computes a multi-factor degradation score from 0.0 to 10.0 across 4 wellness tiers (`Elite`, `Fit`, `Fair`, `Fatigued`).
 * **Cognitive loop lock detection:** Flags identical consecutive `(tool_name, arguments)` intent signatures repeating 3 or more times.
 * **Token and spend ledger:** Reports exact API input, cache read, and output tokens alongside an estimated session cost in USD.
+* **Fleet vitals and FinOps rollup (`--all` / MCP `all_sessions: true`):** Aggregates machine-wide Guest Condition distribution, average/max Rot Index, loop lock counts, harness breakdown, model tier mix, top spend sessions, highest rot sessions, and cumulative API token + USD spend across all 7 harnesses (pass `--json` on the CLI for machine-readable output).
 * **Schema Drift Doctor (`--doctor` / MCP `doctor: true`):** Audits transcript parsing coverage across all 7 harnesses (or a single transcript) to diagnose unrecognized JSONL schemas, suspected unrecognized tool keys, malformed lines, or missing token/model telemetry.
 
 ```bash
 # Triage the most recent active session
 ooo checkin
 
+# Output machine-readable JSON for the most recent session
+ooo checkin --json
+
 # Render a compact, screenshot-ready ANSI terminal vitals card
 ooo checkin --card
+
+# Machine-wide fleet vitals and token FinOps rollup across all 7 harnesses
+ooo checkin --all
+ooo checkin --all --json
 
 # Run Schema Drift Doctor across all 7 harnesses (or a single transcript)
 ooo checkin --doctor

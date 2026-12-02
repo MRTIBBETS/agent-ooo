@@ -24,6 +24,7 @@ agent-ooo-core = { path = "../core" }
 clap.workspace = true
 anyhow.workspace = true
 colored.workspace = true
+serde_json.workspace = true
 self_update = { version = "1.3.0", features = ["rustls"] }
 
 [dev-dependencies]

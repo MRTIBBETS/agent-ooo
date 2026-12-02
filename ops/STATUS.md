@@ -1,33 +1,33 @@
 # Agent OOO Operational Status
 
-**Last updated:** 2026-11-30
-**Latest release:** `v0.3.0` (shipped 2026-11-25; Cycle 8 `C1` now landed on `main`)
-**Active sprint:** `v0.4.0` Phase C Distribution, CI Gate & Fleet Observability (Next up: Cycle 9 `C2` Machine-Wide Fleet Vitals & Token FinOps Rollup)
-**Overall health:** Green (`79/79` tests passing, `0` clippy warnings, `40.27 ms` full spa latency, `13.48 MB` peak RSS)
+**Last updated:** 2026-12-02
+**Latest release:** `v0.3.0` (shipped 2026-11-25; Cycle 9 `C2` now landed on `main`)
+**Active sprint:** `v0.4.0` Phase C Distribution, CI Gate & Fleet Observability (Next up: Cycle 10 `C3` MCP Registry Manifest & Crates.io Package Readiness)
+**Overall health:** Green (`85/85` tests passing, `0` clippy warnings, `42.35 ms` full spa latency, `34.1 ms` 67-session fleet rollup, `14.56 MB` peak RSS)
 
 ## 1. Executive pulse
 
-* **What just shipped (`Cycle 8` / Roadmap `C1`):**
-  * **GitHub Actions CI Workflow (`.github/workflows/ci.yml`):** Automated PR and `main` push CI (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked`, em-dash gate, `cargo build --bin ooo --locked`, and self-dogfooding via `uses: ./`).
-  * **Reusable PR Canary Gate Action (`action.yml`):** Composite GitHub Action (`Agent OOO Canary Gate`) supporting `version`, `warn-only`, `range`, `path`, and `binary-path` inputs, exporting `outcome` (`PASS`, `WARN`, or `BLOCK`), isolating all inputs via `env:`, auto-resolving PR/push commit ranges via `git cat-file -e`, and posting sanitized summaries to `$GITHUB_STEP_SUMMARY`.
-  * **Test Coverage & Documentation (`79/79` Passing):** Added `test_run_hook_check_with_explicit_range` in `crates/cli/src/hook.rs`, synced `README.md`, `llms.txt`, `skills/agent-ooo/SKILL.md`, and `CHANGELOG.md`.
-  * **Fresh Scheduled Autonomous Execution:** Cycle 8 ran in a fresh unattended session (`fce92e82`) delegating implementation, unit test, and docs sync to Flash (`af6ab7fa`). Reported `ooo checkin` ledger total was **`$1.2943`** (`$0.4964` subagent + `$0.7979` coordinator at `gemini-4-hydrogen-tiered-high` fallback rate; **`$0.8666`** with subagent at Flash rates, within the `< $1.00` target).
-* **Next queued slice (`Cycle 9` / Roadmap `C2`):**
-  * **Machine-Wide Fleet Vitals & Token FinOps Rollup (`ooo checkin --all [--json]`):** Aggregate session counts, Guest Condition distribution, average/max Rot Index, model tier mix, and cumulative API token + estimated USD spend across all 7 harnesses on the host in `< 100 ms` (with CLI `--all` / `--json` and MCP `all_sessions: true` parity).
+* **What just shipped (`Cycle 9` / Roadmap `C2`):**
+  * **Core Fleet Vitals & FinOps Engine (`crates/core/src/checkin/fleet.rs` + `triage.rs`):** Added `ModelTier` taxonomy (`FlashMini`, `SonnetArgon`, `CarbonPro`, `OpusO1`, `Unspecified`) with shared `classify_model_tier` + `estimate_api_cost_usd` pricing, plus `analyze_candidates` / `analyze_discovered_transcripts` using bounded `std::thread::scope` workers (`1..=8`) and streaming `BufReader` parsing (`34.1 ms` across 67 sessions on host, `12.03 MB` peak RSS).
+  * **CLI & MCP Parity (`crates/cli/src/lib.rs` + `crates/mcp/src/lib.rs`):** Added `ooo checkin --all` (`-a`) and `--json` (supporting `--all --json`, `--doctor --json`, and single-session `--json` with banner suppression), `print_fleet_report`, and MCP `checkin(all_sessions: true)` returning machine-wide Guest Condition distribution, avg/max Rot Index, loop lock count, 7-harness breakdown, model tier mix, top spend / highest rot highlights, and cumulative API token + USD spend.
+  * **Test Coverage & Documentation (`85/85` Passing):** Added 6 new unit/integration tests across `triage.rs`, `fleet.rs`, `cli/src/lib.rs`, and `mcp/src/lib.rs`, and synced `README.md`, `llms.txt`, `skills/agent-ooo/SKILL.md`, and `CHANGELOG.md`.
+  * **Fresh Scheduled Autonomous Execution:** Cycle 9 ran in a fresh unattended session (`550f8f8b`) delegating implementation, tests, and docs sync to Flash (`451e2d3a`). Reported `ooo checkin` ledger total was **`$2.3999`** (`$1.5247` subagent + `$0.8752` coordinator at `gemini-4-hydrogen-tiered-high` fallback rate; **`$1.0840`** with subagent at Flash rates).
+* **Next queued slice (`Cycle 10` / Roadmap `C3`):**
+  * **MCP Registry Manifest & Crates.io Package Readiness (`server.json` + Workspace Metadata):** Author an official MCP Registry `server.json` manifest, populate `repository`, `homepage`, `readme`, `keywords`, and `categories` across `crates/core`, `crates/cli`, and `crates/mcp`, and validate `cargo test --workspace` + packaging metadata for registry distribution.
 * **Schedule & founder action item:**
-  * Recurring schedule is configured in `agent-ooo-autonomous-sprint` (`Mon / Wed / Fri at 9:00 AM PT`; next window: **Wednesday, Dec 2, 2026 at 9:00 AM PT**). Phase A (`A0` through `A4`) and Phase B (`B1` through `B3`) are `100%` complete on `main`; Phase C `C1` is complete and `C2` through `C5` remain for `v0.4.0`.
+  * Recurring schedule is configured in `agent-ooo-autonomous-sprint` (`Mon / Wed / Fri at 9:00 AM PT`; next window: **Friday, Dec 4, 2026 at 9:00 AM PT**). Phase A (`A0` through `A4`) and Phase B (`B1` through `B3`) are `100%` complete on `main`; Phase C `C1` and `C2` are complete and `C3` through `C5` remain for `v0.4.0`.
 
 ## 2. Core KPIs, growth & credit ledger
 
-| Category | Metric | Previous (`Cycle 7`) | Current (`Cycle 8`, 2026-11-30) | Target (`v0.4.0`) |
+| Category | Metric | Previous (`Cycle 8`) | Current (`Cycle 9`, 2026-12-02) | Target (`v0.4.0`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Product Quality** | Workspace unit + integration tests | `78` passing | `79` passing (`0` failing) | `60+` passing (Met) |
-| **Engine Speed** | `ooo spa` release latency (current session) | `38.45 ms` | `40.27 ms` (`45.57 ms` `ooo hook check`) | `< 50 ms` (Met) |
-| **Memory Bound** | Peak RSS (`maximum resident set size`) | `14.56 MB` | `13.48 MB` (`7.44 MB` peak footprint) | `< 24 MB` (Met) |
-| **Coverage** | Supported agent harnesses | `7` + Schema Drift Doctor (`--doctor`), Pre-Push Gate, Vitals Card & In-Place Scrubbing | `7` + GitHub CI & Reusable PR Action (`action.yml`), Schema Drift Doctor, Pre-Push Gate | `7+` (Met) |
+| **Product Quality** | Workspace unit + integration tests | `79` passing | `85` passing (`0` failing) | `60+` passing (Met) |
+| **Engine Speed** | `ooo spa` release latency (current session) | `40.27 ms` | `42.35 ms` (`34.1 ms` `ooo checkin --all` across 67 sessions) | `< 50 ms` spa / `< 100 ms` fleet (Met) |
+| **Memory Bound** | Peak RSS (`maximum resident set size`) | `13.48 MB` | `14.56 MB` (`12.03 MB` `ooo checkin --all`) | `< 24 MB` (Met) |
+| **Coverage** | Supported agent harnesses | `7` + GitHub CI & Reusable PR Action (`action.yml`), Schema Drift Doctor, Pre-Push Gate | `7` + Fleet Vitals & FinOps Rollup (`--all [--json]`), GitHub CI & PR Action, Schema Drift Doctor | `7+` (Met) |
 | **Distribution** | GitHub release downloads (cumulative across tags) | `24` (`4` on `v0.3.0`) | `24` (`4` on `v0.3.0`, `+0` delta) | `100+` |
 | **Distribution** | GitHub stars / forks / open issues | `1` / `0` / `0` | `1` / `0` / `0` | Track weekly delta |
-| **Ops Credit Spend** | Fresh autonomous cycle token & spend ledger | `$1.9535` (`$1.0069` with subagent at Flash rates) | `$0.4964` Subagent (`68.9k` in / `13.0k` out, fallback rate) + `$0.7979` Coordinator (`101.8k` in / `18.0k` out) = **`$1.2943`** (**`$0.8666`** with subagent at Flash rates) | `< $1.00` / fresh autonomous run |
+| **Ops Credit Spend** | Fresh autonomous cycle token & spend ledger | `$1.2943` (`$0.8666` with subagent at Flash rates) | `$1.5247` Subagent (`154.7k` in / `36.9k` out, fallback rate) + `$0.8752` Coordinator (`131.7k` in / `14.3k` out) = **`$2.3999`** (**`$1.0840`** with subagent at Flash rates) | `< $1.00` / fresh autonomous run |
 
 ## 3. Model routing & cost governance charter
 

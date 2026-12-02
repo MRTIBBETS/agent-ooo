@@ -1,4 +1,4 @@
-use agent_ooo_core::checkin::{discovery, doctor, parser, triage};
+use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, triage};
 use agent_ooo_core::detox::{exporter, pipeline as detox_pipeline, sanitizer};
 use agent_ooo_core::discharge::pipeline as discharge_pipeline;
 use agent_ooo_core::reset::{pipeline as reset_pipeline, serializer};
@@ -151,6 +151,10 @@ fn tool_definitions() -> Value {
                     "doctor": {
                         "type": "boolean",
                         "description": "When true, runs the Schema Drift Doctor across all 7 discovered harnesses (or the specified transcript) to diagnose unrecognized JSONL schemas, missing token/tool telemetry, or zero-tool-call anomalies."
+                    },
+                    "all_sessions": {
+                        "type": "boolean",
+                        "description": "When true, aggregates machine-wide fleet vitals, Guest Condition distribution, Rot Index metrics, model tier mix, and cumulative API token + USD spend across all 7 discovered harnesses."
                     }
                 },
                 "additionalProperties": false
@@ -314,6 +318,20 @@ fn execute_checkin(args: &Value) -> anyhow::Result<Value> {
         .get("doctor")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let all_sessions = args
+        .get("all_sessions")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if doctor_mode && all_sessions {
+        anyhow::bail!("doctor and all_sessions cannot both be true");
+    }
+
+    if all_sessions {
+        return Ok(serde_json::to_value(
+            fleet::analyze_discovered_transcripts(),
+        )?);
+    }
 
     if doctor_mode {
         if let Some(explicit_transcript) = args.get("transcript").and_then(|v| v.as_str()) {
@@ -749,5 +767,64 @@ mod tests {
         });
         let missing_resp = handle_jsonrpc_message(&missing_req.to_string()).unwrap();
         assert_eq!(missing_resp["result"]["isError"], true);
+    }
+
+    #[test]
+    fn checkin_all_sessions_schema_and_fleet_report() {
+        let list_resp =
+            handle_jsonrpc_message(r#"{"jsonrpc":"2.0","id":30,"method":"tools/list"}"#).unwrap();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        let checkin_tool = tools.iter().find(|t| t["name"] == "checkin").unwrap();
+        assert!(checkin_tool["inputSchema"]["properties"]["all_sessions"].is_object());
+        assert_eq!(
+            checkin_tool["inputSchema"]["properties"]["all_sessions"]["type"],
+            "boolean"
+        );
+
+        let fleet_req = json!({
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {
+                "name": "checkin",
+                "arguments": {
+                    "all_sessions": true
+                }
+            }
+        });
+        let fleet_resp = handle_jsonrpc_message(&fleet_req.to_string()).unwrap();
+        assert_eq!(fleet_resp["result"]["isError"], false);
+        let fleet_text = fleet_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let fleet_json: Value = serde_json::from_str(fleet_text).unwrap();
+        assert!(fleet_json["total_sessions_discovered"].is_u64());
+        assert!(fleet_json["sessions_analyzed"].is_u64());
+        assert!(fleet_json["skipped_sessions"].is_u64());
+        assert!(fleet_json["harnesses_discovered"].is_array());
+        assert!(fleet_json["harnesses_missing"].is_array());
+        assert!(fleet_json["conditions"]["elite"].is_u64());
+        assert!(fleet_json["harness_summaries"].is_array());
+        assert!(fleet_json["model_tier_mix"].is_array());
+        assert!(fleet_json["top_spend_sessions"].is_array());
+        assert!(fleet_json["highest_rot_sessions"].is_array());
+        assert!(fleet_json["total_estimated_cost_usd"].is_f64());
+
+        let conflict_req = json!({
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tools/call",
+            "params": {
+                "name": "checkin",
+                "arguments": {
+                    "doctor": true,
+                    "all_sessions": true
+                }
+            }
+        });
+        let conflict_resp = handle_jsonrpc_message(&conflict_req.to_string()).unwrap();
+        assert_eq!(conflict_resp["result"]["isError"], true);
+        let conflict_text = conflict_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(conflict_text.contains("doctor and all_sessions cannot both be true"));
     }
 }

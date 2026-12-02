@@ -2,6 +2,7 @@
 
 pub mod discovery;
 pub mod doctor;
+pub mod fleet;
 pub mod parser;
 pub mod triage;
 

@@ -1,6 +1,63 @@
 use crate::checkin::parser::TranscriptMetrics;
 use crate::checkin::{AgentVitals, ToolUsageStat, TriageReceipt, WellnessTier};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ModelTier {
+    FlashMini,
+    SonnetArgon,
+    CarbonPro,
+    OpusO1,
+    Unspecified,
+}
+
+impl ModelTier {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ModelTier::FlashMini => "Flash / Haiku / Mini",
+            ModelTier::SonnetArgon => "Sonnet / Argon / 4o",
+            ModelTier::CarbonPro => "Carbon / Pro",
+            ModelTier::OpusO1 => "Opus / o1",
+            ModelTier::Unspecified => "Unspecified (Default)",
+        }
+    }
+
+    /// Per-1M token reference rates in USD: (uncached_input, cache_read, output).
+    pub fn rates(&self) -> (f64, f64, f64) {
+        match self {
+            ModelTier::FlashMini => (0.30, 0.03, 2.50),
+            ModelTier::SonnetArgon => (3.00, 0.30, 15.00),
+            ModelTier::CarbonPro => (2.50, 0.25, 15.00),
+            ModelTier::OpusO1 => (15.00, 1.50, 75.00),
+            ModelTier::Unspecified => (2.50, 0.25, 15.00),
+        }
+    }
+}
+
+pub fn classify_model_tier(model_id: &str) -> ModelTier {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "unspecified" || lower == "unknown" {
+        ModelTier::Unspecified
+    } else if lower.contains("flash")
+        || lower.contains("lite")
+        || lower.contains("haiku")
+        || lower.contains("4o-mini")
+        || lower.contains("o1-mini")
+        || lower.contains("o3-mini")
+    {
+        ModelTier::FlashMini
+    } else if lower.contains("opus") || (lower.contains("o1") && !lower.contains("mini")) {
+        ModelTier::OpusO1
+    } else if lower.contains("sonnet")
+        || lower.contains("argon")
+        || (lower.contains("gpt-4o") && !lower.contains("mini"))
+    {
+        ModelTier::SonnetArgon
+    } else {
+        ModelTier::CarbonPro
+    }
+}
 
 pub(crate) fn estimate_api_cost_usd(
     model_id: &str,
@@ -8,27 +65,7 @@ pub(crate) fn estimate_api_cost_usd(
     cache_read_tokens: u64,
     output_tokens: u64,
 ) -> f64 {
-    let lower = model_id.to_ascii_lowercase();
-    // Per-1M token reference rates in USD: (uncached_input, cache_read, output)
-    let (in_rate, cache_rate, out_rate) = if lower.contains("flash")
-        || lower.contains("lite")
-        || lower.contains("haiku")
-        || lower.contains("4o-mini")
-        || lower.contains("o1-mini")
-        || lower.contains("o3-mini")
-    {
-        (0.30, 0.03, 2.50)
-    } else if lower.contains("opus") || (lower.contains("o1") && !lower.contains("mini")) {
-        (15.00, 1.50, 75.00)
-    } else if lower.contains("sonnet")
-        || lower.contains("argon")
-        || (lower.contains("gpt-4o") && !lower.contains("mini"))
-    {
-        (3.00, 0.30, 15.00)
-    } else {
-        // High-reasoning tier default (Carbon or Pro)
-        (2.50, 0.25, 15.00)
-    };
+    let (in_rate, cache_rate, out_rate) = classify_model_tier(model_id).rates();
 
     (input_tokens as f64 / 1_000_000.0) * in_rate
         + (cache_read_tokens as f64 / 1_000_000.0) * cache_rate
@@ -231,5 +268,52 @@ mod tests {
 
         let cost_default = estimate_api_cost_usd("unspecified", 1_000_000, 1_000_000, 1_000_000);
         assert!((cost_default - 17.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_classify_model_tier_labels_and_rates() {
+        assert_eq!(classify_model_tier(""), ModelTier::Unspecified);
+        assert_eq!(classify_model_tier("unspecified"), ModelTier::Unspecified);
+        assert_eq!(classify_model_tier("unknown"), ModelTier::Unspecified);
+        assert_eq!(ModelTier::Unspecified.label(), "Unspecified (Default)");
+        assert_eq!(ModelTier::Unspecified.rates(), (2.50, 0.25, 15.00));
+
+        assert_eq!(
+            classify_model_tier("gemini-2.5-flash"),
+            ModelTier::FlashMini
+        );
+        assert_eq!(classify_model_tier("claude-3-haiku"), ModelTier::FlashMini);
+        assert_eq!(classify_model_tier("gpt-4o-mini"), ModelTier::FlashMini);
+        assert_eq!(classify_model_tier("o1-mini"), ModelTier::FlashMini);
+        assert_eq!(classify_model_tier("o3-mini"), ModelTier::FlashMini);
+        assert_eq!(ModelTier::FlashMini.label(), "Flash / Haiku / Mini");
+        assert_eq!(ModelTier::FlashMini.rates(), (0.30, 0.03, 2.50));
+
+        assert_eq!(
+            classify_model_tier("claude-3-5-sonnet"),
+            ModelTier::SonnetArgon
+        );
+        assert_eq!(
+            classify_model_tier("Gemini 4 Argon"),
+            ModelTier::SonnetArgon
+        );
+        assert_eq!(classify_model_tier("gpt-4o"), ModelTier::SonnetArgon);
+        assert_eq!(ModelTier::SonnetArgon.label(), "Sonnet / Argon / 4o");
+        assert_eq!(ModelTier::SonnetArgon.rates(), (3.00, 0.30, 15.00));
+
+        assert_eq!(classify_model_tier("gemini-2.5-pro"), ModelTier::CarbonPro);
+        assert_eq!(classify_model_tier("carbon-v1"), ModelTier::CarbonPro);
+        assert_eq!(ModelTier::CarbonPro.label(), "Carbon / Pro");
+        assert_eq!(ModelTier::CarbonPro.rates(), (2.50, 0.25, 15.00));
+
+        assert_eq!(classify_model_tier("claude-3-opus"), ModelTier::OpusO1);
+        assert_eq!(classify_model_tier("o1-preview"), ModelTier::OpusO1);
+        assert_eq!(ModelTier::OpusO1.label(), "Opus / o1");
+        assert_eq!(ModelTier::OpusO1.rates(), (15.00, 1.50, 75.00));
+
+        assert!(ModelTier::FlashMini < ModelTier::SonnetArgon);
+        assert!(ModelTier::SonnetArgon < ModelTier::CarbonPro);
+        assert!(ModelTier::CarbonPro < ModelTier::OpusO1);
+        assert!(ModelTier::OpusO1 < ModelTier::Unspecified);
     }
 }

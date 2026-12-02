@@ -2,7 +2,7 @@ pub mod banner;
 pub mod card;
 pub mod hook;
 
-use agent_ooo_core::checkin::{discovery, doctor, parser, triage};
+use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, triage};
 use agent_ooo_core::detox::pipeline as detox_pipeline;
 use agent_ooo_core::discharge::pipeline as discharge_pipeline;
 use agent_ooo_core::reset::pipeline as reset_pipeline;
@@ -44,6 +44,12 @@ pub enum Commands {
         /// Run the Schema Drift Doctor across all 7 discovered harnesses (or a single transcript)
         #[arg(long)]
         doctor: bool,
+        /// Aggregate machine-wide fleet vitals and token FinOps rollup across all 7 discovered harnesses
+        #[arg(short, long)]
+        all: bool,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Step 2: Strip ANSI noise, mask secrets, and offload massive payloads.
     #[command(display_order = 3)]
@@ -132,6 +138,7 @@ pub fn run() -> anyhow::Result<()> {
     let quiet_stdout = matches!(&cli.command, Some(Commands::Export { output: None, .. }))
         || matches!(&cli.command, Some(Commands::InitSkill { stdout: true, .. }))
         || matches!(&cli.command, Some(Commands::Checkin { card: true, .. }))
+        || matches!(&cli.command, Some(Commands::Checkin { json: true, .. }))
         || matches!(
             &cli.command,
             Some(Commands::Hook {
@@ -147,31 +154,56 @@ pub fn run() -> anyhow::Result<()> {
             transcript,
             card,
             doctor,
+            all,
+            json,
         }) => {
-            validate_checkin_flags(*card, *doctor)?;
-            if *doctor {
-                println!(
-                    "{} Running Schema Drift Doctor...",
-                    "[CHECKIN DOCTOR]".bold().green()
-                );
+            validate_checkin_flags(*card, *doctor, *all, *json, transcript.is_some())?;
+            if *all {
+                if !*json {
+                    println!(
+                        "{} Scanning machine-wide agent fleet vitals...",
+                        "[CHECKIN FLEET]".bold().green()
+                    );
+                }
+                let report = fleet::analyze_discovered_transcripts();
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    print_fleet_report(&report);
+                }
+            } else if *doctor {
+                if !*json {
+                    println!(
+                        "{} Running Schema Drift Doctor...",
+                        "[CHECKIN DOCTOR]".bold().green()
+                    );
+                }
                 let report = match transcript.as_deref() {
                     Some(path) => doctor::diagnose_single_to_report(std::path::Path::new(path)),
                     None => doctor::diagnose_discovered_transcripts(),
                 };
-                print_doctor_report(&report);
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    print_doctor_report(&report);
+                }
             } else {
-                if !*card {
+                if !*card && !*json {
                     println!(
                         "{} Admitting session for checkin triage...",
                         "[CHECKIN]".bold().green()
                     );
                 }
-                let path =
-                    discovery::resolve_transcript_path_with_mode(transcript.as_deref(), cli.latest)
-                        .map_err(|e| anyhow::anyhow!(e))?;
+                let path = discovery::resolve_transcript_path_with_mode(
+                    transcript.as_deref(),
+                    cli.latest || *json,
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
                 let metrics = parser::parse_transcript(&path)?;
                 let receipt = triage::calculate_triage(&path, metrics);
-                if *card {
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&receipt)?);
+                } else if *card {
                     let scan = agent_ooo_core::detox::sanitizer::scan_transcript_secrets(&path)?;
                     println!("{}", card::render_vitals_card(&receipt, &scan));
                 } else {
@@ -611,11 +643,185 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn validate_checkin_flags(card: bool, doctor: bool) -> anyhow::Result<()> {
+fn validate_checkin_flags(
+    card: bool,
+    doctor: bool,
+    all: bool,
+    json: bool,
+    has_transcript: bool,
+) -> anyhow::Result<()> {
     if card && doctor {
         anyhow::bail!("--card and --doctor cannot be used together");
     }
+    if all && card {
+        anyhow::bail!("--all and --card cannot be used together");
+    }
+    if all && doctor {
+        anyhow::bail!("--all and --doctor cannot be used together");
+    }
+    if all && has_transcript {
+        anyhow::bail!("--all cannot be used with an explicit transcript path");
+    }
+    if card && json {
+        anyhow::bail!("--card and --json cannot be used together");
+    }
     Ok(())
+}
+
+fn format_wellness_tier(tier: agent_ooo_core::checkin::WellnessTier) -> colored::ColoredString {
+    match tier {
+        agent_ooo_core::checkin::WellnessTier::Elite => tier.as_str().bright_green().bold(),
+        agent_ooo_core::checkin::WellnessTier::Fit => tier.as_str().cyan().bold(),
+        agent_ooo_core::checkin::WellnessTier::Fair => tier.as_str().yellow().bold(),
+        agent_ooo_core::checkin::WellnessTier::Fatigued => tier.as_str().red().bold(),
+    }
+}
+
+fn print_harness_fleet_line(summary: &fleet::HarnessFleetSummary) {
+    println!(
+        "  {:<16} {:>3} session(s) | avg rot {:.2} (max {:.2}) | loops: {} | E:{} Fit:{} Fair:{} Fat:{} | ~${:.4}",
+        summary.agent_harness.bold(),
+        summary.sessions,
+        summary.avg_rot_index,
+        summary.max_rot_index,
+        summary.loop_lock_sessions,
+        summary.conditions.elite,
+        summary.conditions.fit,
+        summary.conditions.fair,
+        summary.conditions.fatigued,
+        summary.estimated_cost_usd
+    );
+}
+
+fn print_fleet_report(report: &fleet::FleetReport) {
+    let max_rot_suffix = report
+        .max_rot_session_id
+        .as_deref()
+        .map(|id| format!(" (session: {id})"))
+        .unwrap_or_default();
+
+    println!(
+        "Fleet Vitals: {} discovered | {} analyzed | {} skipped | {:.1} ms",
+        report.total_sessions_discovered.to_string().bold(),
+        report.sessions_analyzed.to_string().bold(),
+        report.skipped_sessions,
+        report.elapsed_ms
+    );
+    println!(
+        "Guest Condition: {} {} | {} {} | {} {} | {} {}",
+        "Elite".bright_green().bold(),
+        report.conditions.elite,
+        "Fit".cyan().bold(),
+        report.conditions.fit,
+        "Fair".yellow().bold(),
+        report.conditions.fair,
+        "Fatigued".red().bold(),
+        report.conditions.fatigued
+    );
+    println!(
+        "Rot Index: avg {:.2}/10.0 | max {:.2}/10.0{} | Loop Locks: {}",
+        report.avg_rot_index,
+        report.max_rot_index,
+        max_rot_suffix,
+        if report.loop_lock_sessions > 0 {
+            report.loop_lock_sessions.to_string().red().bold()
+        } else {
+            report.loop_lock_sessions.to_string().green().bold()
+        }
+    );
+    println!(
+        "Activity: {} turns | {} tool calls ({} failed)",
+        report.total_turns, report.total_tool_calls, report.failed_tool_calls
+    );
+    println!(
+        "Cumulative FinOps Ledger: {} in | {} cache_read | {} out | Total Est. Spend: {}",
+        card::format_compact_tokens(report.api_input_tokens),
+        card::format_compact_tokens(report.api_cache_read_tokens),
+        card::format_compact_tokens(report.api_output_tokens),
+        format!("${:.4}", report.total_estimated_cost_usd)
+            .green()
+            .bold()
+    );
+
+    if report.sessions_analyzed == 0 {
+        println!(
+            "\n{}",
+            "No readable transcripts discovered across local agent harnesses.".yellow()
+        );
+        return;
+    }
+
+    println!("\nHarness Breakdown (7 supported):");
+    for harness in doctor::SUPPORTED_HARNESSES {
+        if let Some(summary) = report
+            .harness_summaries
+            .iter()
+            .find(|s| s.agent_harness == harness)
+        {
+            print_harness_fleet_line(summary);
+        } else {
+            println!("  {:<16} none on host", harness.dimmed());
+        }
+    }
+
+    for summary in report
+        .harness_summaries
+        .iter()
+        .filter(|s| !doctor::SUPPORTED_HARNESSES.contains(&s.agent_harness.as_str()))
+    {
+        print_harness_fleet_line(summary);
+    }
+
+    if !report.model_tier_mix.is_empty() {
+        println!("\nModel Tier Mix:");
+        for tier in &report.model_tier_mix {
+            println!(
+                "  {:<22} {:>3} session(s) | {} in | {} cache_read | {} out | ~${:.4}",
+                tier.tier.bold(),
+                tier.sessions,
+                card::format_compact_tokens(tier.api_input_tokens),
+                card::format_compact_tokens(tier.api_cache_read_tokens),
+                card::format_compact_tokens(tier.api_output_tokens),
+                tier.estimated_cost_usd
+            );
+        }
+    }
+
+    if !report.top_spend_sessions.is_empty() {
+        println!("\nTop Spend Sessions:");
+        for s in &report.top_spend_sessions {
+            println!(
+                "  ${:<8.4} {:<16} {:<24} {} (rot {:.2}/10.0) [{}]",
+                s.estimated_cost_usd,
+                s.agent_harness,
+                s.session_id.bold(),
+                format_wellness_tier(s.condition),
+                s.rot_index,
+                s.model_id
+            );
+        }
+    }
+
+    if !report.highest_rot_sessions.is_empty() {
+        println!("\nHighest Rot Sessions:");
+        for s in &report.highest_rot_sessions {
+            let loop_note = if s.loop_lock_detected {
+                " [LOOP LOCK]".red().bold().to_string()
+            } else {
+                String::new()
+            };
+            println!(
+                "  {:.2}/10.0  {:<16} {:<24} {} (~${:.4}) [{}]{}",
+                s.rot_index,
+                s.agent_harness,
+                s.session_id.bold(),
+                format_wellness_tier(s.condition),
+                s.estimated_cost_usd,
+                s.model_id,
+                loop_note
+            );
+        }
+    }
 }
 
 fn format_severity_badge(severity: doctor::DoctorSeverity) -> colored::ColoredString {
@@ -983,10 +1189,14 @@ mod tests {
                 transcript,
                 card,
                 doctor,
+                all,
+                json,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!card);
                 assert!(!doctor);
+                assert!(!all);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
@@ -998,10 +1208,14 @@ mod tests {
                 transcript,
                 card,
                 doctor,
+                all,
+                json,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(card);
                 assert!(!doctor);
+                assert!(!all);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
@@ -1013,10 +1227,14 @@ mod tests {
                 transcript,
                 card,
                 doctor,
+                all,
+                json,
             }) => {
                 assert_eq!(transcript, Some("session.jsonl".to_string()));
                 assert!(card);
                 assert!(!doctor);
+                assert!(!all);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
@@ -1031,10 +1249,14 @@ mod tests {
                 transcript,
                 card,
                 doctor,
+                all,
+                json,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!card);
                 assert!(doctor);
+                assert!(!all);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
@@ -1046,21 +1268,109 @@ mod tests {
                 transcript,
                 card,
                 doctor,
+                all,
+                json,
             }) => {
                 assert_eq!(transcript, Some("path.jsonl".to_string()));
                 assert!(!card);
                 assert!(doctor);
+                assert!(!all);
+                assert!(!json);
+            }
+            _ => panic!("Expected Commands::Checkin"),
+        }
+    }
+
+    #[test]
+    fn test_cli_checkin_all_and_json_flag_parsing_and_validation() {
+        let cli_all =
+            Cli::try_parse_from(["ooo", "checkin", "--all"]).expect("parse checkin --all");
+        match cli_all.command {
+            Some(Commands::Checkin {
+                transcript,
+                card,
+                doctor,
+                all,
+                json,
+            }) => {
+                assert_eq!(transcript, None);
+                assert!(!card);
+                assert!(!doctor);
+                assert!(all);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
 
-        assert!(validate_checkin_flags(false, false).is_ok());
-        assert!(validate_checkin_flags(true, false).is_ok());
-        assert!(validate_checkin_flags(false, true).is_ok());
-        let err = validate_checkin_flags(true, true).unwrap_err();
-        assert!(err
+        let cli_all_json = Cli::try_parse_from(["ooo", "checkin", "-a", "--json"])
+            .expect("parse checkin -a --json");
+        match cli_all_json.command {
+            Some(Commands::Checkin {
+                transcript,
+                card,
+                doctor,
+                all,
+                json,
+            }) => {
+                assert_eq!(transcript, None);
+                assert!(!card);
+                assert!(!doctor);
+                assert!(all);
+                assert!(json);
+            }
+            _ => panic!("Expected Commands::Checkin"),
+        }
+
+        let cli_json =
+            Cli::try_parse_from(["ooo", "checkin", "--json"]).expect("parse checkin --json");
+        match cli_json.command {
+            Some(Commands::Checkin {
+                transcript,
+                card,
+                doctor,
+                all,
+                json,
+            }) => {
+                assert_eq!(transcript, None);
+                assert!(!card);
+                assert!(!doctor);
+                assert!(!all);
+                assert!(json);
+            }
+            _ => panic!("Expected Commands::Checkin"),
+        }
+
+        assert!(validate_checkin_flags(false, false, false, false, false).is_ok());
+        assert!(validate_checkin_flags(true, false, false, false, true).is_ok());
+        assert!(validate_checkin_flags(false, true, false, true, true).is_ok());
+        assert!(validate_checkin_flags(false, false, true, false, false).is_ok());
+        assert!(validate_checkin_flags(false, false, true, true, false).is_ok());
+        assert!(validate_checkin_flags(false, false, false, true, true).is_ok());
+
+        let err_card_doctor = validate_checkin_flags(true, true, false, false, false).unwrap_err();
+        assert!(err_card_doctor
             .to_string()
             .contains("--card and --doctor cannot be used together"));
+
+        let err_all_card = validate_checkin_flags(true, false, true, false, false).unwrap_err();
+        assert!(err_all_card
+            .to_string()
+            .contains("--all and --card cannot be used together"));
+
+        let err_all_doctor = validate_checkin_flags(false, true, true, false, false).unwrap_err();
+        assert!(err_all_doctor
+            .to_string()
+            .contains("--all and --doctor cannot be used together"));
+
+        let err_all_path = validate_checkin_flags(false, false, true, false, true).unwrap_err();
+        assert!(err_all_path
+            .to_string()
+            .contains("--all cannot be used with an explicit transcript path"));
+
+        let err_card_json = validate_checkin_flags(true, false, false, true, false).unwrap_err();
+        assert!(err_card_json
+            .to_string()
+            .contains("--card and --json cannot be used together"));
     }
 
     #[test]

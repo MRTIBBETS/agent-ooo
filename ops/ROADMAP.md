@@ -31,7 +31,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
 
 - [x] **C1. GitHub Actions CI Workflow & Reusable PR Action (`.github/workflows/ci.yml` + `action.yml`) (`Cycle 8`):**
   - Add automated PR and `main` push CI (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, em-dash gate) plus a composite `action.yml` (`ooo hook check`) so external repositories can enforce agent canary and secret gates in CI with two lines of YAML.
-- [ ] **C2. Machine-Wide Fleet Vitals & Token FinOps Rollup (`ooo checkin --all [--json]`) (`Cycle 9`):**
+- [x] **C2. Machine-Wide Fleet Vitals & Token FinOps Rollup (`ooo checkin --all [--json]`) (`Cycle 9`):**
   - Aggregate session counts, Guest Condition distribution, average/max Rot Index, model tier mix, and cumulative API token + estimated USD spend across all 7 harnesses on the host in `< 100 ms` (with CLI `--all` / `--json` and MCP `all_sessions: true` parity).
 - [ ] **C3. MCP Registry Manifest & Crates.io Package Readiness (`server.json` + Workspace Metadata) (`Cycle 10`):**
   - Author an official MCP Registry `server.json` manifest, populate `repository`, `homepage`, `readme`, `keywords`, and `categories` across `crates/core`, `crates/cli`, and `crates/mcp`, and validate `cargo test --workspace` + packaging metadata for registry distribution.
