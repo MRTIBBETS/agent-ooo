@@ -1067,7 +1067,7 @@ fn handle_detox_in_place(
     Ok(())
 }
 
-pub const SKILL_TEMPLATE: &str = include_str!("../../../skills/agent-ooo/SKILL.md");
+pub const SKILL_TEMPLATE: &str = include_str!("../assets/SKILL.md");
 
 pub fn handle_init_skill(
     target: Option<&str>,
@@ -1717,5 +1717,14 @@ mod tests {
         })
         .expect("uninstall hook");
         assert!(!hook_file.exists());
+    }
+
+    #[test]
+    fn crate_package_metadata_is_populated() {
+        assert_eq!(env!("CARGO_PKG_NAME"), "agent-ooo");
+        assert!(!env!("CARGO_PKG_VERSION").is_empty());
+        assert!(!env!("CARGO_PKG_REPOSITORY").is_empty());
+        assert!(!env!("CARGO_PKG_HOMEPAGE").is_empty());
+        assert!(!env!("CARGO_PKG_DESCRIPTION").is_empty());
     }
 }

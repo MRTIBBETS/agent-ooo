@@ -37,6 +37,8 @@ cargo install --path crates/cli
 cargo install --path crates/mcp
 ```
 
+All three workspace crates (`agent-ooo-core`, `agent-ooo`, and `agent-ooo-mcp`) include full crates.io package metadata (`repository`, `homepage`, `documentation`, `readme`, `keywords`, and `categories`) for Cargo packaging and distribution.
+
 ## The spa package
 
 The signature treatment is `spa`. Run it with no arguments to automatically discover your most recent active session across 7 supported agent harnesses (Antigravity, Antigravity IDE, Claude Code, Codex CLI, Cursor, Windsurf, or Cline), or pass a specific `.jsonl` transcript path.
@@ -137,6 +139,12 @@ Add `agent-ooo-mcp` to your MCP client configuration (such as Antigravity, Claud
   }
 }
 ```
+
+### MCP registry manifest (`server.json`)
+
+The repository root includes an official Model Context Protocol Registry manifest ([`server.json`](server.json)) describing the `agent-ooo-mcp` Cargo package (`stdio` transport via `https://crates.io`):
+
+- MCP Registry name: `mcp-name: io.github.MRTIBBETS/agent-ooo`
 
 ### Treatment menu (MCP tools)
 

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.MRTIBBETS/agent-ooo",
+  "title": "Agent OOO",
+  "description": "Local Rust day spa, secret detox, loop severing, and Cap'n Proto checkpoints for AI agents.",
+  "version": "0.3.0",
+  "websiteUrl": "https://github.com/MRTIBBETS/agent-ooo",
+  "repository": {
+    "url": "https://github.com/MRTIBBETS/agent-ooo",
+    "source": "github",
+    "id": "1389566574",
+    "subfolder": "crates/mcp"
+  },
+  "packages": [
+    {
+      "registryType": "cargo",
+      "registryBaseUrl": "https://crates.io",
+      "identifier": "agent-ooo-mcp",
+      "version": "0.3.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+../../../schema/session_checkpoint.capnp

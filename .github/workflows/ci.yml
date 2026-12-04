@@ -49,7 +49,7 @@ jobs:
         shell: bash
         run: |
           EM_DASH="$(printf '\xe2\x80\x94')"
-          ! grep -rn "$EM_DASH" crates/ schema/ ops/ skills/ .github/ action.yml README.md llms.txt CHANGELOG.md
+          ! grep -rn "$EM_DASH" crates/ schema/ ops/ skills/ .github/ action.yml server.json README.md llms.txt CHANGELOG.md
 
       - name: Build ooo binary
         run: cargo build --bin ooo --locked

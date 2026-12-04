@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords = ["ai", "agent", "cli", "sanitizer", "capnp"]
+categories = ["command-line-utilities", "development-tools"]
 description = "Spa retreats for your AI. Reset, refresh, relax."
 default-run = "ooo"
 
@@ -20,7 +26,7 @@ name = "ooo"
 path = "src/bin/ooo.rs"
 
 [dependencies]
-agent-ooo-core = { path = "../core" }
+agent-ooo-core.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 colored.workspace = true

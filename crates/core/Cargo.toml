@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords = ["ai", "agent", "transcript", "sanitizer", "capnp"]
+categories = ["development-tools", "parsing", "text-processing"]
 description = "Core state preservation, reduction, and verification engine for Agent OOO"
 
 [dependencies]

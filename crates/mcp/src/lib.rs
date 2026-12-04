@@ -827,4 +827,134 @@ mod tests {
             .unwrap();
         assert!(conflict_text.contains("doctor and all_sessions cannot both be true"));
     }
+
+    fn strip_html_comments(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        let mut rest = input;
+        while let Some(start) = rest.find("<!--") {
+            out.push_str(&rest[..start]);
+            match rest[start + 4..].find("-->") {
+                Some(end) => {
+                    rest = &rest[start + 4 + end + 3..];
+                }
+                None => {
+                    rest = "";
+                    break;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn crate_metadata_and_mcp_registry_manifest_are_consistent() {
+        assert!(!env!("CARGO_PKG_VERSION").is_empty());
+        assert!(!env!("CARGO_PKG_REPOSITORY").is_empty());
+        assert!(!env!("CARGO_PKG_HOMEPAGE").is_empty());
+        assert!(!env!("CARGO_PKG_DESCRIPTION").is_empty());
+
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let server_json_path = manifest_dir.join("../../server.json");
+        if server_json_path.exists() {
+            let raw =
+                std::fs::read_to_string(&server_json_path).expect("server.json should be readable");
+            let doc: Value =
+                serde_json::from_str(&raw).expect("server.json should parse as valid JSON");
+
+            assert_eq!(
+                doc.get("$schema").and_then(|v| v.as_str()),
+                Some(
+                    "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+                )
+            );
+            assert_eq!(
+                doc.get("name").and_then(|v| v.as_str()),
+                Some("io.github.MRTIBBETS/agent-ooo")
+            );
+
+            let title = doc
+                .get("title")
+                .and_then(|v| v.as_str())
+                .expect("server.json title must be a string");
+            assert!((1..=100).contains(&title.chars().count()));
+
+            let description = doc
+                .get("description")
+                .and_then(|v| v.as_str())
+                .expect("server.json description must be a string");
+            assert!((1..=100).contains(&description.chars().count()));
+
+            assert_eq!(
+                doc.get("version").and_then(|v| v.as_str()),
+                Some(env!("CARGO_PKG_VERSION"))
+            );
+            assert_eq!(
+                doc.get("websiteUrl").and_then(|v| v.as_str()),
+                Some("https://github.com/MRTIBBETS/agent-ooo")
+            );
+
+            let repo = doc
+                .get("repository")
+                .expect("server.json repository object must exist");
+            assert_eq!(
+                repo.get("url").and_then(|v| v.as_str()),
+                Some("https://github.com/MRTIBBETS/agent-ooo")
+            );
+            assert_eq!(repo.get("source").and_then(|v| v.as_str()), Some("github"));
+            assert_eq!(repo.get("id").and_then(|v| v.as_str()), Some("1389566574"));
+            assert_eq!(
+                repo.get("subfolder").and_then(|v| v.as_str()),
+                Some("crates/mcp")
+            );
+
+            let packages = doc
+                .get("packages")
+                .and_then(|v| v.as_array())
+                .expect("server.json packages must be an array");
+            assert!(!packages.is_empty());
+            let pkg = &packages[0];
+            assert_eq!(
+                pkg.get("registryType").and_then(|v| v.as_str()),
+                Some("cargo")
+            );
+            assert_eq!(
+                pkg.get("registryBaseUrl").and_then(|v| v.as_str()),
+                Some("https://crates.io")
+            );
+            assert_eq!(
+                pkg.get("identifier").and_then(|v| v.as_str()),
+                Some(env!("CARGO_PKG_NAME"))
+            );
+            assert_eq!(
+                pkg.get("version").and_then(|v| v.as_str()),
+                Some(env!("CARGO_PKG_VERSION"))
+            );
+            assert_eq!(
+                pkg.get("transport")
+                    .and_then(|t| t.get("type"))
+                    .and_then(|v| v.as_str()),
+                Some("stdio")
+            );
+        }
+
+        let packaged_readme = manifest_dir.join("README.md");
+        let workspace_readme = manifest_dir.join("../../README.md");
+        let readme_path = if packaged_readme.exists() {
+            Some(packaged_readme)
+        } else if workspace_readme.exists() {
+            Some(workspace_readme)
+        } else {
+            None
+        };
+        if let Some(readme_path) = readme_path {
+            let readme =
+                std::fs::read_to_string(&readme_path).expect("README.md should be readable");
+            let visible = strip_html_comments(&readme);
+            assert!(
+                visible.contains("mcp-name: io.github.MRTIBBETS/agent-ooo"),
+                "README.md must contain visible MCP Registry ownership tag"
+            );
+        }
+    }
 }
