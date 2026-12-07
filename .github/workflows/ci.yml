@@ -45,11 +45,14 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --locked
 
+      - name: Check install.sh POSIX syntax
+        run: sh -n install.sh
+
       - name: Enforce em-dash ban
         shell: bash
         run: |
           EM_DASH="$(printf '\xe2\x80\x94')"
-          ! grep -rn "$EM_DASH" crates/ schema/ ops/ skills/ .github/ action.yml server.json README.md llms.txt CHANGELOG.md
+          ! grep -rn "$EM_DASH" crates/ schema/ ops/ skills/ .github/ Formula/ action.yml server.json install.sh README.md llms.txt CHANGELOG.md
 
       - name: Build ooo binary
         run: cargo build --bin ooo --locked

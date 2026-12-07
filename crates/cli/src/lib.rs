@@ -1727,4 +1727,307 @@ mod tests {
         assert!(!env!("CARGO_PKG_HOMEPAGE").is_empty());
         assert!(!env!("CARGO_PKG_DESCRIPTION").is_empty());
     }
+
+    fn repo_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("resolve workspace root from CARGO_MANIFEST_DIR")
+            .to_path_buf()
+    }
+
+    fn host_archive_name() -> Option<&'static str> {
+        let os_out = std::process::Command::new("uname")
+            .arg("-s")
+            .output()
+            .expect("run uname -s");
+        let arch_out = std::process::Command::new("uname")
+            .arg("-m")
+            .output()
+            .expect("run uname -m");
+        let os = String::from_utf8_lossy(&os_out.stdout).trim().to_string();
+        let arch = String::from_utf8_lossy(&arch_out.stdout).trim().to_string();
+        match (os.as_str(), arch.as_str()) {
+            ("Darwin", "arm64" | "aarch64") => Some("agent-ooo-aarch64-apple-darwin.tar.gz"),
+            ("Linux", "x86_64" | "amd64") => Some("agent-ooo-x86_64-unknown-linux-gnu.tar.gz"),
+            ("Linux", "aarch64" | "arm64") => Some("agent-ooo-aarch64-unknown-linux-gnu.tar.gz"),
+            _ => None,
+        }
+    }
+
+    fn compute_file_sha256(path: &std::path::Path) -> String {
+        let output = if let Ok(out) = std::process::Command::new("sha256sum").arg(path).output() {
+            if out.status.success() {
+                out
+            } else {
+                std::process::Command::new("shasum")
+                    .args(["-a", "256"])
+                    .arg(path)
+                    .output()
+                    .expect("run shasum -a 256")
+            }
+        } else {
+            std::process::Command::new("shasum")
+                .args(["-a", "256"])
+                .arg(path)
+                .output()
+                .expect("run shasum -a 256")
+        };
+        assert!(
+            output.status.success(),
+            "sha256 computation failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        stdout
+            .split_whitespace()
+            .next()
+            .expect("parse sha256 digest")
+            .to_lowercase()
+    }
+
+    fn create_mock_release_archive(staging_dir: &std::path::Path, archive_path: &std::path::Path) {
+        std::fs::create_dir_all(staging_dir).expect("create staging dir");
+        for bin in ["agent-ooo", "ooo", "agent-ooo-mcp"] {
+            let bin_path = staging_dir.join(bin);
+            std::fs::write(
+                &bin_path,
+                format!("#!/bin/sh\necho \"{} 0.0.0-test\"\n", bin),
+            )
+            .expect("write dummy binary");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&bin_path)
+                    .expect("metadata")
+                    .permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&bin_path, perms).expect("chmod dummy binary");
+            }
+        }
+        let tar_status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(archive_path)
+            .arg("-C")
+            .arg(staging_dir)
+            .args(["agent-ooo", "ooo", "agent-ooo-mcp"])
+            .status()
+            .expect("run tar");
+        assert!(tar_status.success(), "tar failed to create mock archive");
+    }
+
+    #[test]
+    fn test_install_sh_syntax_and_help() {
+        let root = repo_root();
+        let installer = root.join("install.sh");
+        assert!(installer.exists(), "install.sh must exist at repo root");
+
+        let syntax = std::process::Command::new("sh")
+            .arg("-n")
+            .arg(&installer)
+            .output()
+            .expect("run sh -n install.sh");
+        assert!(
+            syntax.status.success(),
+            "sh -n install.sh failed: {}",
+            String::from_utf8_lossy(&syntax.stderr)
+        );
+
+        let help = std::process::Command::new("sh")
+            .arg(&installer)
+            .arg("--help")
+            .output()
+            .expect("run sh install.sh --help");
+        assert!(help.status.success(), "install.sh --help must exit 0");
+        let stdout = String::from_utf8_lossy(&help.stdout);
+        assert!(
+            stdout.contains("Usage:"),
+            "help output should include Usage:"
+        );
+        assert!(stdout.contains("--version"));
+        assert!(stdout.contains("--install-dir"));
+        assert!(stdout.contains("--base-url"));
+    }
+
+    #[test]
+    fn test_install_sh_e2e_checksum_and_fallback() {
+        let Some(archive_name) = host_archive_name() else {
+            return;
+        };
+
+        let root = repo_root();
+        let installer = root.join("install.sh");
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let repo_dir = temp.path().join("release");
+        let staging_dir = temp.path().join("staging");
+        std::fs::create_dir_all(&repo_dir).expect("create release dir");
+
+        let archive_path = repo_dir.join(archive_name);
+        create_mock_release_archive(&staging_dir, &archive_path);
+        let digest = compute_file_sha256(&archive_path);
+        let base_url = format!("file://{}", repo_dir.display());
+
+        // 1. Verify happy path with <archive>.sha256
+        let sha_file = repo_dir.join(format!("{}.sha256", archive_name));
+        std::fs::write(&sha_file, format!("{}  {}\n", digest, archive_name))
+            .expect("write .sha256 file");
+
+        let dest_sha = temp.path().join("dest_sha");
+        let run_sha = std::process::Command::new("sh")
+            .arg(&installer)
+            .args(["--base-url", &base_url])
+            .arg("--install-dir")
+            .arg(&dest_sha)
+            .output()
+            .expect("run install.sh with .sha256");
+        assert!(
+            run_sha.status.success(),
+            "install.sh failed with .sha256: stdout={}, stderr={}",
+            String::from_utf8_lossy(&run_sha.stdout),
+            String::from_utf8_lossy(&run_sha.stderr)
+        );
+        for bin in ["agent-ooo", "ooo", "agent-ooo-mcp"] {
+            let installed = dest_sha.join(bin);
+            assert!(installed.is_file(), "{} should be installed", bin);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&installed)
+                    .expect("metadata")
+                    .permissions()
+                    .mode();
+                assert_ne!(mode & 0o111, 0, "{} must be executable", bin);
+            }
+        }
+
+        // 2. Verify SHA256SUMS fallback when .sha256 is absent
+        std::fs::remove_file(&sha_file).expect("remove .sha256 file");
+        let sums_file = repo_dir.join("SHA256SUMS");
+        let decoy_digest = "a".repeat(64);
+        std::fs::write(
+            &sums_file,
+            format!(
+                "{}  {}.extra\n{}  {}\n",
+                decoy_digest, archive_name, digest, archive_name
+            ),
+        )
+        .expect("write SHA256SUMS");
+
+        let dest_sums = temp.path().join("dest_sums");
+        let run_sums = std::process::Command::new("sh")
+            .arg(&installer)
+            .args(["--base-url", &base_url])
+            .arg("--install-dir")
+            .arg(&dest_sums)
+            .output()
+            .expect("run install.sh with SHA256SUMS fallback");
+        assert!(
+            run_sums.status.success(),
+            "install.sh failed with SHA256SUMS: stdout={}, stderr={}",
+            String::from_utf8_lossy(&run_sums.stdout),
+            String::from_utf8_lossy(&run_sums.stderr)
+        );
+        for bin in ["agent-ooo", "ooo", "agent-ooo-mcp"] {
+            assert!(
+                dest_sums.join(bin).is_file(),
+                "{} should be installed via SHA256SUMS",
+                bin
+            );
+        }
+
+        // 3. Verify checksum mismatch aborts without installing binaries
+        std::fs::remove_file(&sums_file).expect("remove SHA256SUMS");
+        let tampered_digest = if let Some(rest) = digest.strip_prefix('0') {
+            format!("f{}", rest)
+        } else {
+            format!("0{}", &digest[1..])
+        };
+        std::fs::write(
+            &sha_file,
+            format!("{}  {}\n", tampered_digest, archive_name),
+        )
+        .expect("write tampered .sha256");
+
+        let dest_bad = temp.path().join("dest_bad");
+        let run_bad = std::process::Command::new("sh")
+            .arg(&installer)
+            .args(["--base-url", &base_url])
+            .arg("--install-dir")
+            .arg(&dest_bad)
+            .output()
+            .expect("run install.sh with tampered .sha256");
+        assert!(
+            !run_bad.status.success(),
+            "install.sh must fail on checksum mismatch"
+        );
+        let stderr_bad = String::from_utf8_lossy(&run_bad.stderr);
+        assert!(
+            stderr_bad.contains("checksum mismatch"),
+            "stderr should report checksum mismatch, got: {}",
+            stderr_bad
+        );
+        for bin in ["agent-ooo", "ooo", "agent-ooo-mcp"] {
+            assert!(
+                !dest_bad.join(bin).exists(),
+                "{} must not be installed on checksum mismatch",
+                bin
+            );
+        }
+
+        // 4. Verify missing checksum sources fail closed
+        std::fs::remove_file(&sha_file).expect("remove tampered .sha256");
+        let dest_missing = temp.path().join("dest_missing");
+        let run_missing = std::process::Command::new("sh")
+            .arg(&installer)
+            .args(["--base-url", &base_url])
+            .arg("--install-dir")
+            .arg(&dest_missing)
+            .output()
+            .expect("run install.sh without checksum files");
+        assert!(
+            !run_missing.status.success(),
+            "install.sh must fail closed when checksum files are unavailable"
+        );
+        for bin in ["agent-ooo", "ooo", "agent-ooo-mcp"] {
+            assert!(!dest_missing.join(bin).exists());
+        }
+    }
+
+    #[test]
+    fn test_release_targets_consistent_across_distribution_files() {
+        let root = repo_root();
+        let release_yml = std::fs::read_to_string(root.join(".github/workflows/release.yml"))
+            .expect("read release.yml");
+        let formula_rb = std::fs::read_to_string(root.join("Formula/agent-ooo.rb"))
+            .expect("read Formula/agent-ooo.rb");
+        let action_yml = std::fs::read_to_string(root.join("action.yml")).expect("read action.yml");
+
+        for target in [
+            "aarch64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+        ] {
+            assert!(
+                release_yml.contains(target),
+                "release.yml missing target {}",
+                target
+            );
+            assert!(
+                formula_rb.contains(target),
+                "Formula/agent-ooo.rb missing target {}",
+                target
+            );
+            assert!(
+                action_yml.contains(target),
+                "action.yml missing target {}",
+                target
+            );
+        }
+
+        assert!(release_yml.contains("ubuntu-24.04-arm"));
+        assert!(release_yml.contains("runner.os == 'Linux'"));
+        assert!(release_yml.contains("runner.os == 'macOS'"));
+        assert!(release_yml.contains("SHA256SUMS"));
+        assert!(release_yml.contains(".sha256"));
+    }
 }

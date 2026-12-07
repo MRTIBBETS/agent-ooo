@@ -23,17 +23,20 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             archive-name: agent-ooo-x86_64-unknown-linux-gnu.tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive-name: agent-ooo-aarch64-unknown-linux-gnu.tar.gz
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Cap'n Proto (macOS)
-        if: matrix.os == 'macos-latest'
+        if: runner.os == 'macOS'
         run: brew install capnp
 
       - name: Install Cap'n Proto (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y capnproto
 
       - name: Install Rust toolchain
@@ -80,10 +83,22 @@ jobs:
         with:
           path: artifacts
 
+      - name: Stage release files and generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release_files
+          find artifacts -maxdepth 2 -type f -name '*.tar.gz' -exec cp {} release_files/ \;
+          cd release_files
+          for archive in *.tar.gz; do
+            sha256sum "$archive" > "${archive}.sha256"
+          done
+          sha256sum *.tar.gz > SHA256SUMS
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*.tar.gz
+          files: release_files/*
           generate_release_notes: true
 
   update-homebrew:
@@ -99,23 +114,85 @@ jobs:
       - name: Update Formula
         shell: bash # enables pipefail so a failed curl fails the step
         run: |
+          set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           BASE="https://github.com/mrtibbets/agent-ooo/releases/download/${GITHUB_REF_NAME}"
-          MAC_ASSET="agent-ooo-aarch64-apple-darwin.tar.gz"
-          LINUX_ASSET="agent-ooo-x86_64-unknown-linux-gnu.tar.gz"
+          MAC_ARM_ASSET="agent-ooo-aarch64-apple-darwin.tar.gz"
+          LINUX_X64_ASSET="agent-ooo-x86_64-unknown-linux-gnu.tar.gz"
+          LINUX_ARM_ASSET="agent-ooo-aarch64-unknown-linux-gnu.tar.gz"
+
           # -f fails on HTTP errors so a missing asset never gets hashed into the formula
-          MAC_SHA=$(curl -fsSL "${BASE}/${MAC_ASSET}" | shasum -a 256 | awk '{print $1}')
-          LINUX_SHA=$(curl -fsSL "${BASE}/${LINUX_ASSET}" | shasum -a 256 | awk '{print $1}')
-          
-          sed -i "s/version \".*\"/version \"${VERSION}\"/" Formula/agent-ooo.rb
-          
-          # Update Mac SHA
-          sed -i "/on_macos do/,/end/ s/sha256 \".*\"/sha256 \"${MAC_SHA}\"/" Formula/agent-ooo.rb
-          sed -i "/on_macos do/,/end/ s|url \".*\"|url \"${BASE}/${MAC_ASSET}\"|" Formula/agent-ooo.rb
-          
-          # Update Linux SHA
-          sed -i "/on_linux do/,/end/ s/sha256 \".*\"/sha256 \"${LINUX_SHA}\"/" Formula/agent-ooo.rb
-          sed -i "/on_linux do/,/end/ s|url \".*\"|url \"${BASE}/${LINUX_ASSET}\"|" Formula/agent-ooo.rb
+          MAC_ARM_SHA=$(curl -fsSL "${BASE}/${MAC_ARM_ASSET}" | shasum -a 256 | awk '{print $1}')
+          LINUX_X64_SHA=$(curl -fsSL "${BASE}/${LINUX_X64_ASSET}" | shasum -a 256 | awk '{print $1}')
+          LINUX_ARM_SHA=$(curl -fsSL "${BASE}/${LINUX_ARM_ASSET}" | shasum -a 256 | awk '{print $1}')
+
+          VERSION="$VERSION" \
+          BASE="$BASE" \
+          MAC_ARM_ASSET="$MAC_ARM_ASSET" MAC_ARM_SHA="$MAC_ARM_SHA" \
+          LINUX_X64_ASSET="$LINUX_X64_ASSET" LINUX_X64_SHA="$LINUX_X64_SHA" \
+          LINUX_ARM_ASSET="$LINUX_ARM_ASSET" LINUX_ARM_SHA="$LINUX_ARM_SHA" \
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          formula_path = Path("Formula/agent-ooo.rb")
+          lines = formula_path.read_text(encoding="utf-8").splitlines(keepends=True)
+
+          version = os.environ["VERSION"]
+          base = os.environ["BASE"]
+          targets = {
+              ("macos", "arm"): (f'{base}/{os.environ["MAC_ARM_ASSET"]}', os.environ["MAC_ARM_SHA"]),
+              ("linux", "intel"): (f'{base}/{os.environ["LINUX_X64_ASSET"]}', os.environ["LINUX_X64_SHA"]),
+              ("linux", "arm"): (f'{base}/{os.environ["LINUX_ARM_ASSET"]}', os.environ["LINUX_ARM_SHA"]),
+          }
+
+          platform = None
+          cpu = None
+          updated_version = False
+          updated_urls = set()
+          updated_shas = set()
+          out = []
+
+          for line in lines:
+              stripped = line.strip()
+              if stripped == "on_macos do":
+                  platform = "macos"
+                  cpu = None
+              elif stripped == "on_linux do":
+                  platform = "linux"
+                  cpu = None
+              elif stripped == "if Hardware::CPU.arm?":
+                  cpu = "arm"
+              elif stripped == "if Hardware::CPU.intel?":
+                  cpu = "intel"
+              elif stripped == "end":
+                  if cpu is not None:
+                      cpu = None
+                  elif platform is not None:
+                      platform = None
+
+              if re.match(r'^\s*version\s+"[^"]*"', line):
+                  indent = line[:len(line) - len(line.lstrip())]
+                  line = f'{indent}version "{version}"\n'
+                  updated_version = True
+              elif platform is not None and cpu is not None and (platform, cpu) in targets:
+                  url, sha = targets[(platform, cpu)]
+                  indent = line[:len(line) - len(line.lstrip())]
+                  if re.match(r'^\s*url\s+"[^"]*"', line):
+                      line = f'{indent}url "{url}"\n'
+                      updated_urls.add((platform, cpu))
+                  elif re.match(r'^\s*sha256\s+"[^"]*"', line):
+                      line = f'{indent}sha256 "{sha}"\n'
+                      updated_shas.add((platform, cpu))
+
+              out.append(line)
+
+          assert updated_version, "Failed to update version in Formula/agent-ooo.rb"
+          assert updated_urls == set(targets.keys()), f"Missing url updates: {set(targets.keys()) - updated_urls}"
+          assert updated_shas == set(targets.keys()), f"Missing sha256 updates: {set(targets.keys()) - updated_shas}"
+          formula_path.write_text("".join(out), encoding="utf-8")
+          PY
           
       - name: Commit and Push
         run: |

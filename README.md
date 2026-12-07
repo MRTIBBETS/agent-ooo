@@ -8,9 +8,21 @@ Even autonomous agents need an occasional out-of-office day. After hours of grep
 
 ## Installation
 
-Agent OOO ships prebuilt binaries (`agent-ooo`, `ooo`, and `agent-ooo-mcp`) for macOS (Apple Silicon) and Linux (`x86_64`).
+Agent OOO ships prebuilt binaries (`agent-ooo`, `ooo`, and `agent-ooo-mcp`) for macOS (Apple Silicon) and Linux (`x86_64` and `aarch64` / ARM64).
 
-**Homebrew**
+**Curl installer (SHA-256 verified)**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mrtibbets/agent-ooo/main/install.sh | sh
+```
+
+The installer verifies the release archive checksum via `sha256sum` or `shasum -a 256` before installing `agent-ooo`, `ooo`, and `agent-ooo-mcp` (requires `v0.4.0+` releases with published `.sha256` / `SHA256SUMS` assets). Pass optional `--version` or `--install-dir` flags (or set `AGENT_OOO_VERSION` / `AGENT_OOO_INSTALL_DIR`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mrtibbets/agent-ooo/main/install.sh | sh -s -- --install-dir ~/.local/bin
+```
+
+**Homebrew (macOS Apple Silicon, Linux x86_64, and Linux ARM64)**
 
 The formula lives in this repository, so pass the repository URL when tapping:
 
@@ -21,7 +33,7 @@ brew install agent-ooo
 
 **Manual download**
 
-Download the archive for your platform from [GitHub Releases](https://github.com/mrtibbets/agent-ooo/releases), extract it, and place `agent-ooo`, `ooo`, and `agent-ooo-mcp` in your `$PATH`.
+Download the archive for your platform (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, or `aarch64-unknown-linux-gnu`) and its `.sha256` / `SHA256SUMS` checksum from [GitHub Releases](https://github.com/mrtibbets/agent-ooo/releases), verify the digest, extract it, and place `agent-ooo`, `ooo`, and `agent-ooo-mcp` in your `$PATH`.
 
 **From source** (requires Rust and Cap'n Proto):
 

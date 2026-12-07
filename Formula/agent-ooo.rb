@@ -16,6 +16,10 @@ class AgentOoo < Formula
       url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.3.0/agent-ooo-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "c769eb425a0d119ad62040f3a418c468cd72fce77d0d67c3927214700d381182"
     end
+    if Hardware::CPU.arm?
+      url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.3.0/agent-ooo-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000" # Populated automatically on next tagged release
+    end
   end
 
   def install

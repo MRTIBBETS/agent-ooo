@@ -63,11 +63,14 @@ runs:
           Linux:x86_64)
             ARCHIVE="agent-ooo-x86_64-unknown-linux-gnu.tar.gz"
             ;;
+          Linux:aarch64|Linux:arm64)
+            ARCHIVE="agent-ooo-aarch64-unknown-linux-gnu.tar.gz"
+            ;;
           Darwin:arm64)
             ARCHIVE="agent-ooo-aarch64-apple-darwin.tar.gz"
             ;;
           *)
-            echo "Error: unsupported runner platform ${OS}/${ARCH}. Release archives are published for Linux/x86_64 and Darwin/arm64; pass inputs.binary-path for custom targets." >&2
+            echo "Error: unsupported runner platform ${OS}/${ARCH}. Release archives are published for Linux/x86_64, Linux/arm64, and Darwin/arm64; pass inputs.binary-path for custom targets." >&2
             exit 1
             ;;
         esac

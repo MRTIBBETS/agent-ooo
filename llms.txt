@@ -22,7 +22,8 @@ Agent OOO is a fast, local Rust CLI that inspects and cleans AI agent transcript
 * `/crates/mcp`: Lightweight stdio Model Context Protocol (MCP) server (`agent-ooo-mcp`, with crates.io package metadata) exposing the same 6 core commands as the CLI (`spa`, `checkin` including `list_sessions`, `doctor: true`, and `all_sessions: true`, `detox`, `reset`, `discharge`, `export`) over JSON-RPC 2.0.
 * `server.json`: Official MCP Registry manifest (`io.github.MRTIBBETS/agent-ooo`) referencing the `agent-ooo-mcp` Cargo package (`stdio` transport on `crates.io`).
 * `/skills/agent-ooo`: Turnkey Agent Skill bundle (`SKILL.md`) providing operational triggers (`checkin`, `detox`, `spa`, `discharge`, `export`), harness setup guides for Antigravity, Claude Code, Cursor, OpenAI Codex CLI, and git lifecycle hooks (`.git/hooks/pre-push`).
-* `.github/workflows/ci.yml` & `action.yml`: GitHub Actions CI workflow (formatting, clippy, workspace tests, em-dash ban, and self-dogfooding) plus a reusable composite GitHub Action (`ooo hook check`) for pull request and push canary gates.
+* `.github/workflows/ci.yml` & `action.yml`: GitHub Actions CI workflow (formatting, clippy, workspace tests, `install.sh` POSIX syntax check, em-dash ban, and self-dogfooding) plus a reusable composite GitHub Action (`ooo hook check`) supporting `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `aarch64-apple-darwin`.
+* `install.sh`, `.github/workflows/release.yml` & `Formula/agent-ooo.rb`: POSIX SHA-256 verified curl installer (`install.sh`) for `agent-ooo`, `ooo`, and `agent-ooo-mcp`, multi-target release pipeline (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu` with `.sha256` and `SHA256SUMS` artifacts), and Homebrew formula across macOS Apple Silicon, Linux `x86_64`, and Linux ARM64.
 
 ## Operational rules
 
