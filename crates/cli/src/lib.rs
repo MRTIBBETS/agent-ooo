@@ -2030,4 +2030,37 @@ mod tests {
         assert!(release_yml.contains("SHA256SUMS"));
         assert!(release_yml.contains(".sha256"));
     }
+
+    #[test]
+    fn test_workspace_release_version_consistency() {
+        let root = repo_root();
+        let cargo_toml_path = root.join("Cargo.toml");
+        let changelog_path = root.join("CHANGELOG.md");
+        if !cargo_toml_path.exists() || !changelog_path.exists() {
+            return;
+        }
+
+        let pkg_version = env!("CARGO_PKG_VERSION");
+        let cargo_toml =
+            std::fs::read_to_string(&cargo_toml_path).expect("read workspace Cargo.toml");
+        let core_dep_line = cargo_toml
+            .lines()
+            .find(|line| line.trim_start().starts_with("agent-ooo-core"))
+            .expect("find agent-ooo-core in workspace Cargo.toml");
+        let expected_version_fragment = format!("version = \"{}\"", pkg_version);
+        assert!(
+            core_dep_line.contains(&expected_version_fragment),
+            "workspace dependency agent-ooo-core line `{}` should contain `{}`",
+            core_dep_line,
+            expected_version_fragment
+        );
+
+        let changelog = std::fs::read_to_string(&changelog_path).expect("read CHANGELOG.md");
+        let expected_heading = format!("## [{}]", pkg_version);
+        assert!(
+            changelog.contains(&expected_heading),
+            "CHANGELOG.md should contain release section `{}`",
+            expected_heading
+        );
+    }
 }

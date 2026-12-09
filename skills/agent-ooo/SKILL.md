@@ -251,7 +251,7 @@ Install a fast pre-push canary and secret hygiene gate that prevents pushing bro
    - uses: actions/checkout@v4
      with:
        fetch-depth: 0
-   - uses: mrtibbets/agent-ooo@main
+   - uses: mrtibbets/agent-ooo@v0.4.0
      with:
        warn-only: "false"
    ```

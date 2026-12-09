@@ -130,10 +130,10 @@ Run the same canary and secret hygiene gate on pull requests and pushes using th
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0 # Needed so PR base..head commit ranges resolve locally
-- uses: mrtibbets/agent-ooo@main
+- uses: mrtibbets/agent-ooo@v0.4.0
 ```
 
-Optional inputs: `warn-only` (`"false"`), `version` (`"latest"` or a release tag such as `"v0.3.0"`), `range` (explicit commit range or SHA), `path` (`"."`), and `binary-path` (skip download when using a prebuilt `ooo` binary). Pin `@v0.4.0` once released. The step exports an `outcome` output (`PASS`, `WARN`, or `BLOCK`) and writes a sanitized summary to `$GITHUB_STEP_SUMMARY`.
+Optional inputs: `warn-only` (`"false"`), `version` (`"latest"` or a release tag such as `"v0.4.0"`), `range` (explicit commit range or SHA), `path` (`"."`), and `binary-path` (skip download when using a prebuilt `ooo` binary). The step exports an `outcome` output (`PASS`, `WARN`, or `BLOCK`) and writes a sanitized summary to `$GITHUB_STEP_SUMMARY`.
 
 ## Self-care via MCP (`agent-ooo-mcp`)
 

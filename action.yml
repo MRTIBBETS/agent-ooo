@@ -6,7 +6,7 @@ branding:
 
 inputs:
   version:
-    description: "Agent OOO release tag to install (e.g. v0.3.0 or latest)."
+    description: "Agent OOO release tag to install (e.g. v0.4.0 or latest)."
     required: false
     default: "latest"
   warn-only:

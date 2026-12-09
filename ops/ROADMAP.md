@@ -37,5 +37,18 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
   - Author an official MCP Registry `server.json` manifest, populate `repository`, `homepage`, `readme`, `keywords`, and `categories` across `crates/core`, `crates/cli`, and `crates/mcp`, and validate `cargo test --workspace` + packaging metadata for registry distribution.
 - [x] **C4. Checksummed Curl Installer (`install.sh`) & Linux ARM64 Release Target (`Cycle 11`):**
   - Ship a POSIX `install.sh` (`shasum -a 256` / `sha256sum` verified installer for `agent-ooo`, `ooo`, and `agent-ooo-mcp`) and extend `.github/workflows/release.yml` + `Formula/agent-ooo.rb` to build `aarch64-unknown-linux-gnu` alongside `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`.
-- [ ] **C5. Release Cut `v0.4.0` (`Cycle 12`):**
+- [x] **C5. Release Cut `v0.4.0` (`Cycle 12`):**
   - Bump workspace version (plus `agent-ooo-core` in `[workspace.dependencies]` and `server.json`) to `0.4.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.4.0]`, verify full release test and throughput benchmarks, push `chore(release): v0.4.0` to `origin/main`, and publish tag `refs/tags/v0.4.0` via `gh api` so GitHub Actions builds release artifacts and updates Homebrew automatically.
+
+## Phase D: Ecosystem integrations, custom rules, & publish automation (`v0.4.x` -> `v0.5.0`)
+
+- [ ] **D1. `ooo detox --json` & Pre-Commit Hook Support (`ooo hook install --pre-commit`):**
+  - Add `--json` output to `ooo detox` (including `--all --json` fleet credential posture reporting) for CI/automation parity with `ooo checkin --json`, and add `--pre-commit` support to `ooo hook install` / `uninstall` / `status` / `check` to block staged credential leaks before commits are created.
+- [ ] **D2. Custom Secret Pattern Rules (`.agent-ooo/rules.toml`):**
+  - Allow teams to configure bounded custom regex and fast-path prefix detectors (such as internal API key prefixes, Slack `xoxb-` tokens, or Stripe `rk_live_` keys) in `.agent-ooo/rules.toml` for `sanitizer.rs` and `gate.rs` with zero unbounded allocations.
+- [ ] **D3. Multi-Harness Discovery Expansion (Gemini CLI, Zed AI, OpenCode) & Subagent Rollup:**
+  - Expand `checkin::discovery` and `parser.rs` to auto-discover Gemini CLI (`~/.gemini/tmp`), Zed AI, and OpenCode session transcripts (`10` harnesses total) plus parent-child subagent attribution in `ooo checkin --all`.
+- [ ] **D4. Automated Crates.io & MCP Registry Publish Gate (`release.yml`):**
+  - Add `cargo package --locked` verification to CI and tag-gated crates.io / MCP Registry (`mcp-publisher`) publication jobs in `.github/workflows/release.yml` when registry credentials are configured.
+- [ ] **D5. Release Cut `v0.5.0`:**
+  - Bump workspace version (plus `agent-ooo-core` in `[workspace.dependencies]` and `server.json`) to `0.5.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.5.0]`, verify release benchmarks, push `chore(release): v0.5.0` to `origin/main`, and publish tag `refs/tags/v0.5.0`.

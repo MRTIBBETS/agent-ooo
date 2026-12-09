@@ -8,7 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Added
+- **Cycle 12 (`C5`): Release Cut v0.4.0:**
+  - Bumped `[workspace.package]` `version`, `[workspace.dependencies]` `agent-ooo-core`, `Cargo.lock`, and `server.json` (`version` and `packages[0].version`) to `0.4.0`.
+  - Rolled Cycles 7 (`B3`) through 12 (`C5`) out of `[Unreleased]` into `[0.4.0] - 2026-12-09` in `CHANGELOG.md`.
+  - Pinned CI action examples in `README.md` and `skills/agent-ooo/SKILL.md` to `mrtibbets/agent-ooo@v0.4.0` and updated `action.yml` / `README.md` tag examples to `v0.4.0`.
+  - Added `test_workspace_release_version_consistency` in `crates/cli/src/lib.rs` verifying `Cargo.toml` `agent-ooo-core` dependency version and `CHANGELOG.md` release heading match `CARGO_PKG_VERSION`, and verified full release workspace tests (`91/91` passing) plus release sanitizer throughput (`1027.72 MB/s` clean scan, `1602.49 MB/s` clean sanitize, `945.16 MB/s` mixed scan, `338.71 MB/s` mixed sanitize).
+  - *Self-Review Fix:* Replaced initial cold-cache throughput figures with verified coordinator release benchmark measurements and checked `cargo package --list -p agent-ooo-core` plus `ooo hook check` (`PASS`).
+  - *Context:* Authored by Antigravity Tier-2 Subagent (Gemini 3.8 Flash) and reviewed by Coordinator using Rust 1.99.1 and Cap'n Proto 1.5.0.
 - **Cycle 11 (`C4`): Checksummed Curl Installer (`install.sh`) & Linux ARM64 Release Target:**
   - Authored POSIX `install.sh` (`#!/bin/sh`, `set -eu`, zero bashisms) supporting `--version` / `AGENT_OOO_VERSION`, `--install-dir` / `AGENT_OOO_INSTALL_DIR` (`/usr/local/bin` for root, `~/.local/bin` otherwise), and `--base-url` / `AGENT_OOO_BASE_URL` for `Darwin/arm64`, `Linux/x86_64`, and `Linux/aarch64`. Enforces fail-closed SHA-256 verification via `sha256sum` or `shasum -a 256` against `<archive>.sha256` (with exact-filename `SHA256SUMS` fallback), extracts and verifies `agent-ooo`, `ooo`, and `agent-ooo-mcp`, and installs each binary atomically (`mktemp` + `chmod 755` + `mv -f`).
   - Extended `.github/workflows/release.yml` with `ubuntu-24.04-arm` (`aarch64-unknown-linux-gnu` / `agent-ooo-aarch64-unknown-linux-gnu.tar.gz`), `runner.os` Cap'n Proto setup guards, per-archive `.sha256` + combined `SHA256SUMS` asset generation in `create-release`, and deterministic `python3` Homebrew formula updates in `update-homebrew` across `(on_macos/on_linux, Hardware::CPU.arm?/intel?)`.
