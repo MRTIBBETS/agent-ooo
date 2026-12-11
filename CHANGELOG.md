@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **Cycle 13 (`D1`): `ooo detox --json` & Pre-Commit Hook Support (`ooo hook install --pre-commit`):**
+  - Added `evaluate_pre_commit_gate` and extracted the shared `determine_gate_outcome` helper in `crates/core/src/discharge/gate.rs` to stream staged git index diffs (`git diff --cached -U0`) with bounded line/secret caps (`MAX_DIFF_LINES`, `MAX_SECRET_LEAKS`) and zero canary false positives from stale checkpoints or untracked files.
+  - Extended `HookAction` (`Install`, `Uninstall`, `Status`, `Check`) in `crates/cli/src/hook.rs` with `--pre-commit`, refactoring script generation, hook install/uninstall/status, and gate reporting behind `HookKind { PrePush, PreCommit }` and `print_gate_report` while preserving all existing `pre-push` helpers and rejecting `--pre-commit` combined with `--range` or `--stdin`.
+  - Added `--json` output to `Commands::Detox` in `crates/cli/src/lib.rs` (plus `serde` in `crates/cli/Cargo.toml`), suppressing the ASCII banner and non-JSON stdout lines and emitting structured `DetoxJsonReport` (`ooo detox --json`), `DetoxFleetReport` (`ooo detox --all --json`), and `DetoxInPlaceReport` (`ooo detox --redact-in-place [--all] [--backup] --json`) JSON payloads.
+  - Added `8` new tests across `crates/core/src/discharge/gate.rs` (`3`), `crates/cli/src/hook.rs` (`4`), and `crates/cli/src/lib.rs` (`1` + expanded `test_cli_hook_subcommands_parsing_and_execution`), bringing workspace totals to `99/99` passing, and synced `README.md`, `llms.txt`, and `skills/agent-ooo/SKILL.md`.
+  - *Self-Review Check:* Audited `gate.rs`, `hook.rs`, and `cli/lib.rs` diffs for bounded streaming buffers, zero `.unwrap()` in non-test core code, `cli.latest || *json` parity with `ooo checkin --json`, and parameterized `HookKind` helpers; smoke-tested release binaries on `ooo -y detox --json`, `ooo detox --all --json`, and `ooo hook check --pre-commit`.
+  - *Context:* Authored by Antigravity Tier-2 Subagent (Gemini 3.8 Flash) and reviewed by Coordinator using Rust 1.99.1 and Cap'n Proto 1.5.0.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

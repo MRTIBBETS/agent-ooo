@@ -1,6 +1,7 @@
 use agent_ooo_core::discharge::canary::CanaryStatus;
 use agent_ooo_core::discharge::gate::{
-    evaluate_pre_push_gate, parse_pre_push_ranges, CanaryGateReport, GateMode, GateOutcome,
+    evaluate_pre_commit_gate, evaluate_pre_push_gate, parse_pre_push_ranges, CanaryGateReport,
+    GateMode, GateOutcome,
 };
 use clap::Subcommand;
 use colored::Colorize;
@@ -9,40 +10,92 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const PRE_PUSH_MARKER: &str = "# Agent OOO Git Pre-Push Canary Gate";
+pub const PRE_COMMIT_MARKER: &str = "# Agent OOO Git Pre-Commit Secret Hygiene Gate";
 const LEGACY_PRE_PUSH_MARKER: &str = "# Agent OOO Git Pre-Push Canary Hook";
 const MAX_HOOK_STDIN_BYTES: u64 = 65_536;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookKind {
+    PrePush,
+    PreCommit,
+}
+
+impl HookKind {
+    pub fn from_pre_commit(pre_commit: bool) -> Self {
+        if pre_commit {
+            Self::PreCommit
+        } else {
+            Self::PrePush
+        }
+    }
+
+    fn hook_filename(self) -> &'static str {
+        match self {
+            Self::PrePush => "pre-push",
+            Self::PreCommit => "pre-commit",
+        }
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::PrePush => PRE_PUSH_MARKER,
+            Self::PreCommit => PRE_COMMIT_MARKER,
+        }
+    }
+
+    fn is_managed_content(self, content: &str) -> bool {
+        match self {
+            Self::PrePush => {
+                content.contains(PRE_PUSH_MARKER) || content.contains(LEGACY_PRE_PUSH_MARKER)
+            }
+            Self::PreCommit => content.contains(PRE_COMMIT_MARKER),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum HookAction {
-    /// Install the Agent OOO pre-push canary gate in .git/hooks/pre-push.
+    /// Install an Agent OOO git lifecycle gate (.git/hooks/pre-push or .git/hooks/pre-commit).
     Install {
-        /// Report canary failures and secret leaks as warnings without blocking git push
+        /// Install the pre-commit secret hygiene gate (.git/hooks/pre-commit) instead of pre-push
+        #[arg(long)]
+        pre_commit: bool,
+        /// Report canary failures and secret leaks as warnings without blocking the git action
         #[arg(long)]
         warn_only: bool,
-        /// Overwrite an existing .git/hooks/pre-push script
+        /// Overwrite an existing git hook script
         #[arg(short, long)]
         force: bool,
         /// Target workspace directory containing .git (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
     },
-    /// Remove the Agent OOO pre-push hook from .git/hooks/pre-push.
+    /// Remove an Agent OOO git hook from .git/hooks/.
     Uninstall {
-        /// Remove .git/hooks/pre-push even if it was not created by Agent OOO
+        /// Remove the pre-commit hook (.git/hooks/pre-commit) instead of pre-push
+        #[arg(long)]
+        pre_commit: bool,
+        /// Remove the hook even if it was not created by Agent OOO
         #[arg(short, long)]
         force: bool,
         /// Target workspace directory containing .git (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
     },
-    /// Inspect pre-push hook installation status and mode.
+    /// Inspect git hook installation status and mode.
     Status {
+        /// Inspect the pre-commit hook (.git/hooks/pre-commit) instead of pre-push
+        #[arg(long)]
+        pre_commit: bool,
         /// Target workspace directory containing .git (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
     },
-    /// Execute the pre-push canary and secret hygiene gate.
+    /// Execute the pre-push canary or pre-commit secret hygiene gate.
     Check {
+        /// Run the pre-commit secret hygiene gate against staged git index changes
+        #[arg(long)]
+        pre_commit: bool,
         /// Report findings as warnings instead of blocking with a non-zero exit code
         #[arg(long)]
         warn_only: bool,
@@ -76,29 +129,51 @@ fn resolve_base_dir(path: Option<&str>) -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Builds the POSIX/bash git `pre-push` hook script invoking `ooo hook check`.
-pub fn build_pre_push_script(warn_only: bool) -> String {
+/// Builds the POSIX/bash git hook script for `kind` invoking `ooo hook check`.
+pub fn build_hook_script(kind: HookKind, warn_only: bool) -> String {
     let extra_flag = if warn_only { " --warn-only" } else { "" };
+    let marker = kind.marker();
+    let (description, check_args) = match kind {
+        HookKind::PrePush => (
+            "# Verifies checkpoint integrity, workspace diff canaries, and secret hygiene prior to push.",
+            format!("{extra_flag} --stdin"),
+        ),
+        HookKind::PreCommit => (
+            "# Scans staged git index diffs for leaked credentials prior to commit.",
+            format!(" --pre-commit{extra_flag}"),
+        ),
+    };
     format!(
         "#!/usr/bin/env bash\n\
-         {PRE_PUSH_MARKER}\n\
-         # Verifies checkpoint integrity, workspace diff canaries, and secret hygiene prior to push.\n\
+         {marker}\n\
+         {description}\n\
          \n\
          set -euo pipefail\n\
          \n\
          if command -v ooo >/dev/null 2>&1; then\n\
-             ooo hook check{extra_flag} --stdin\n\
+             ooo hook check{check_args}\n\
          elif command -v agent-ooo >/dev/null 2>&1; then\n\
-             agent-ooo hook check{extra_flag} --stdin\n\
+             agent-ooo hook check{check_args}\n\
          else\n\
              exit 0\n\
          fi\n"
     )
 }
 
-/// Installs `.git/hooks/pre-push` under `base_dir` with executable permissions on Unix.
-pub fn install_pre_push_hook(
+/// Builds the POSIX/bash git `pre-push` hook script invoking `ooo hook check`.
+pub fn build_pre_push_script(warn_only: bool) -> String {
+    build_hook_script(HookKind::PrePush, warn_only)
+}
+
+/// Builds the POSIX/bash git `pre-commit` hook script invoking `ooo hook check --pre-commit`.
+pub fn build_pre_commit_script(warn_only: bool) -> String {
+    build_hook_script(HookKind::PreCommit, warn_only)
+}
+
+/// Installs `.git/hooks/<kind>` under `base_dir` with executable permissions on Unix.
+pub fn install_hook(
     base_dir: &Path,
+    kind: HookKind,
     warn_only: bool,
     force: bool,
 ) -> anyhow::Result<PathBuf> {
@@ -112,61 +187,96 @@ pub fn install_pre_push_hook(
 
     let hooks_dir = git_dir.join("hooks");
     std::fs::create_dir_all(&hooks_dir)?;
-    let pre_push_path = hooks_dir.join("pre-push");
+    let hook_name = kind.hook_filename();
+    let hook_path = hooks_dir.join(hook_name);
 
-    if pre_push_path.exists() && !force {
+    if hook_path.exists() && !force {
         anyhow::bail!(
-            "Git pre-push hook already exists at {}. Pass --force to overwrite.",
-            pre_push_path.display()
+            "Git {} hook already exists at {}. Pass --force to overwrite.",
+            hook_name,
+            hook_path.display()
         );
     }
 
-    let hook_script = build_pre_push_script(warn_only);
-    std::fs::write(&pre_push_path, hook_script)?;
+    let hook_script = build_hook_script(kind, warn_only);
+    std::fs::write(&hook_path, hook_script)?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(&pre_push_path)?;
+        let metadata = std::fs::metadata(&hook_path)?;
         let mut perms = metadata.permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&pre_push_path, perms)?;
+        std::fs::set_permissions(&hook_path, perms)?;
     }
 
-    Ok(pre_push_path)
+    Ok(hook_path)
 }
 
-/// Removes `.git/hooks/pre-push` if managed by Agent OOO or if `force` is passed.
-pub fn uninstall_pre_push_hook(base_dir: &Path, force: bool) -> anyhow::Result<PathBuf> {
-    let pre_push_path = base_dir.join(".git").join("hooks").join("pre-push");
-    if !pre_push_path.exists() {
-        anyhow::bail!("No git pre-push hook found at {}.", pre_push_path.display());
+/// Installs `.git/hooks/pre-push` under `base_dir` with executable permissions on Unix.
+pub fn install_pre_push_hook(
+    base_dir: &Path,
+    warn_only: bool,
+    force: bool,
+) -> anyhow::Result<PathBuf> {
+    install_hook(base_dir, HookKind::PrePush, warn_only, force)
+}
+
+/// Installs `.git/hooks/pre-commit` under `base_dir` with executable permissions on Unix.
+pub fn install_pre_commit_hook(
+    base_dir: &Path,
+    warn_only: bool,
+    force: bool,
+) -> anyhow::Result<PathBuf> {
+    install_hook(base_dir, HookKind::PreCommit, warn_only, force)
+}
+
+/// Removes `.git/hooks/<kind>` if managed by Agent OOO or if `force` is passed.
+pub fn uninstall_hook(base_dir: &Path, kind: HookKind, force: bool) -> anyhow::Result<PathBuf> {
+    let hook_name = kind.hook_filename();
+    let hook_path = base_dir.join(".git").join("hooks").join(hook_name);
+    if !hook_path.exists() {
+        anyhow::bail!(
+            "No git {} hook found at {}.",
+            hook_name,
+            hook_path.display()
+        );
     }
 
-    let content = std::fs::read_to_string(&pre_push_path).unwrap_or_default();
-    let is_managed = content.contains(PRE_PUSH_MARKER) || content.contains(LEGACY_PRE_PUSH_MARKER);
+    let content = std::fs::read_to_string(&hook_path).unwrap_or_default();
+    let is_managed = kind.is_managed_content(&content);
 
     if !is_managed && !force {
         anyhow::bail!(
             "Hook at {} was not created by Agent OOO. Pass --force to remove it.",
-            pre_push_path.display()
+            hook_path.display()
         );
     }
 
-    std::fs::remove_file(&pre_push_path)?;
-    Ok(pre_push_path)
+    std::fs::remove_file(&hook_path)?;
+    Ok(hook_path)
 }
 
-/// Inspects the installation and configuration status of `.git/hooks/pre-push`.
-pub fn status_pre_push_hook(base_dir: &Path) -> anyhow::Result<HookStatus> {
+/// Removes `.git/hooks/pre-push` if managed by Agent OOO or if `force` is passed.
+pub fn uninstall_pre_push_hook(base_dir: &Path, force: bool) -> anyhow::Result<PathBuf> {
+    uninstall_hook(base_dir, HookKind::PrePush, force)
+}
+
+/// Removes `.git/hooks/pre-commit` if managed by Agent OOO or if `force` is passed.
+pub fn uninstall_pre_commit_hook(base_dir: &Path, force: bool) -> anyhow::Result<PathBuf> {
+    uninstall_hook(base_dir, HookKind::PreCommit, force)
+}
+
+/// Inspects the installation and configuration status of `.git/hooks/<kind>`.
+pub fn status_hook(base_dir: &Path, kind: HookKind) -> anyhow::Result<HookStatus> {
     let git_dir = base_dir.join(".git");
     let git_present = git_dir.is_dir();
-    let hook_path = git_dir.join("hooks").join("pre-push");
+    let hook_path = git_dir.join("hooks").join(kind.hook_filename());
     let installed = hook_path.exists();
 
     let (managed_by_ooo, warn_only, executable) = if installed {
         let content = std::fs::read_to_string(&hook_path).unwrap_or_default();
-        let managed = content.contains(PRE_PUSH_MARKER) || content.contains(LEGACY_PRE_PUSH_MARKER);
+        let managed = kind.is_managed_content(&content);
         let warn = managed && content.contains("--warn-only");
 
         #[cfg(unix)]
@@ -199,6 +309,16 @@ pub fn status_pre_push_hook(base_dir: &Path) -> anyhow::Result<HookStatus> {
     })
 }
 
+/// Inspects the installation and configuration status of `.git/hooks/pre-push`.
+pub fn status_pre_push_hook(base_dir: &Path) -> anyhow::Result<HookStatus> {
+    status_hook(base_dir, HookKind::PrePush)
+}
+
+/// Inspects the installation and configuration status of `.git/hooks/pre-commit`.
+pub fn status_pre_commit_hook(base_dir: &Path) -> anyhow::Result<HookStatus> {
+    status_hook(base_dir, HookKind::PreCommit)
+}
+
 fn read_bounded_stdin_ranges() -> anyhow::Result<Vec<String>> {
     let stdin = std::io::stdin();
     let mut limited = stdin.lock().take(MAX_HOOK_STDIN_BYTES);
@@ -206,6 +326,24 @@ fn read_bounded_stdin_ranges() -> anyhow::Result<Vec<String>> {
     limited.read_to_end(&mut raw)?;
     let text = String::from_utf8_lossy(&raw);
     Ok(parse_pre_push_ranges(&text))
+}
+
+fn gate_mode_from_warn_only(warn_only: bool) -> GateMode {
+    if warn_only {
+        GateMode::WarnOnly
+    } else {
+        GateMode::Block
+    }
+}
+
+/// Runs the pre-commit secret hygiene gate against staged changes in `base_dir`.
+pub fn run_hook_check_pre_commit(
+    base_dir: &Path,
+    warn_only: bool,
+) -> anyhow::Result<CanaryGateReport> {
+    let report = evaluate_pre_commit_gate(base_dir, gate_mode_from_warn_only(warn_only))?;
+    print_gate_report(HookKind::PreCommit, &report)?;
+    Ok(report)
 }
 
 /// Runs the pre-push canary gate against `base_dir` and prints a concise summary.
@@ -236,17 +374,21 @@ fn run_hook_check_with_ranges(
     warn_only: bool,
     push_ranges: &[String],
 ) -> anyhow::Result<CanaryGateReport> {
-    let mode = if warn_only {
-        GateMode::WarnOnly
-    } else {
-        GateMode::Block
-    };
-    let report = evaluate_pre_push_gate(base_dir, mode, push_ranges)?;
+    let report =
+        evaluate_pre_push_gate(base_dir, gate_mode_from_warn_only(warn_only), push_ranges)?;
+    print_gate_report(HookKind::PrePush, &report)?;
+    Ok(report)
+}
 
+fn print_gate_report(kind: HookKind, report: &CanaryGateReport) -> anyhow::Result<()> {
+    let prefix = match kind {
+        HookKind::PrePush => "CANARY GATE",
+        HookKind::PreCommit => "PRE-COMMIT GATE",
+    };
     let badge = match report.outcome {
-        GateOutcome::Pass => "[CANARY GATE] PASS".green().bold(),
-        GateOutcome::Warn => "[CANARY GATE] WARN".yellow().bold(),
-        GateOutcome::Block => "[CANARY GATE] BLOCK".red().bold(),
+        GateOutcome::Pass => format!("[{prefix}] PASS").green().bold(),
+        GateOutcome::Warn => format!("[{prefix}] WARN").yellow().bold(),
+        GateOutcome::Block => format!("[{prefix}] BLOCK").red().bold(),
     };
 
     println!(
@@ -272,6 +414,11 @@ fn run_hook_check_with_ranges(
                 println!("  {} {}: {}", f_badge, finding.code.bold(), finding.message);
             }
         }
+    } else if kind == HookKind::PreCommit && report.outcome == GateOutcome::Pass {
+        println!(
+            "  {} Staged changes: no secret leaks detected",
+            "[PASS]".green()
+        );
     }
 
     if !report.secret_leaks.is_empty() {
@@ -289,45 +436,68 @@ fn run_hook_check_with_ranges(
     }
 
     if report.outcome == GateOutcome::Block {
-        anyhow::bail!(
-            "Pre-push canary gate blocked push (resolve findings or run with --warn-only)."
-        );
+        match kind {
+            HookKind::PrePush => anyhow::bail!(
+                "Pre-push canary gate blocked push (resolve findings or run with --warn-only)."
+            ),
+            HookKind::PreCommit => anyhow::bail!(
+                "Pre-commit secret hygiene gate blocked commit (remove secrets or run with --warn-only)."
+            ),
+        }
     }
 
-    Ok(report)
+    Ok(())
 }
 
 /// Dispatches `ooo hook <subcommand>`.
 pub fn handle_hook_command(action: &HookAction) -> anyhow::Result<()> {
     match action {
         HookAction::Install {
+            pre_commit,
             warn_only,
             force,
             path,
         } => {
+            let kind = HookKind::from_pre_commit(*pre_commit);
             let base_dir = resolve_base_dir(path.as_deref())?;
-            let hook_path = install_pre_push_hook(&base_dir, *warn_only, *force)?;
+            let hook_path = install_hook(&base_dir, kind, *warn_only, *force)?;
             let mode_label = if *warn_only { "warn-only" } else { "block" };
+            let gate_label = match kind {
+                HookKind::PrePush => "Git pre-push canary gate",
+                HookKind::PreCommit => "Git pre-commit secret hygiene gate",
+            };
             println!(
-                "{} Git pre-push canary gate installed ({}) at: {}",
+                "{} {} installed ({}) at: {}",
                 "[HOOK]".bold().cyan(),
+                gate_label,
                 mode_label,
                 hook_path.display().to_string().bold()
             );
         }
-        HookAction::Uninstall { force, path } => {
+        HookAction::Uninstall {
+            pre_commit,
+            force,
+            path,
+        } => {
+            let kind = HookKind::from_pre_commit(*pre_commit);
             let base_dir = resolve_base_dir(path.as_deref())?;
-            let hook_path = uninstall_pre_push_hook(&base_dir, *force)?;
+            let hook_path = uninstall_hook(&base_dir, kind, *force)?;
             println!(
-                "{} Git pre-push hook removed from: {}",
+                "{} Git {} hook removed from: {}",
                 "[HOOK]".bold().cyan(),
+                kind.hook_filename(),
                 hook_path.display()
             );
         }
-        HookAction::Status { path } => {
+        HookAction::Status { pre_commit, path } => {
+            let kind = HookKind::from_pre_commit(*pre_commit);
             let base_dir = resolve_base_dir(path.as_deref())?;
-            let st = status_pre_push_hook(&base_dir)?;
-            println!("{} Pre-push hook status:", "[HOOK]".bold().cyan());
+            let st = status_hook(&base_dir, kind)?;
+            let title = match kind {
+                HookKind::PrePush => "Pre-push hook status:",
+                HookKind::PreCommit => "Pre-commit hook status:",
+            };
+            println!("{} {}", "[HOOK]".bold().cyan(), title);
             if !st.git_present {
                 println!("  Git Repository: {}", "not found (.git missing)".yellow());
                 return Ok(());
@@ -369,23 +539,33 @@ pub fn handle_hook_command(action: &HookAction) -> anyhow::Result<()> {
                     }
                 );
             }
-            println!(
-                "  Checkpoint Pair (.agent-ooo/): {}",
-                if st.checkpoint_present {
-                    "present".green()
-                } else {
-                    "none".normal()
-                }
-            );
+            if kind == HookKind::PrePush {
+                println!(
+                    "  Checkpoint Pair (.agent-ooo/): {}",
+                    if st.checkpoint_present {
+                        "present".green()
+                    } else {
+                        "none".normal()
+                    }
+                );
+            }
         }
         HookAction::Check {
+            pre_commit,
             warn_only,
             range,
             stdin,
             path,
         } => {
+            if *pre_commit && (range.is_some() || *stdin) {
+                anyhow::bail!("--pre-commit cannot be used with --range or --stdin");
+            }
             let base_dir = resolve_base_dir(path.as_deref())?;
-            let _ = run_hook_check(&base_dir, *warn_only, range.as_deref(), *stdin)?;
+            if *pre_commit {
+                let _ = run_hook_check_pre_commit(&base_dir, *warn_only)?;
+            } else {
+                let _ = run_hook_check(&base_dir, *warn_only, range.as_deref(), *stdin)?;
+            }
         }
     }
     Ok(())
@@ -533,5 +713,117 @@ mod tests {
         assert_eq!(warned.outcome, GateOutcome::Warn);
         assert_eq!(warned.secret_leaks.len(), 1);
         assert_eq!(warned.secret_leaks[0].secret_type, "anthropic_api_key");
+    }
+
+    #[test]
+    fn test_build_pre_commit_script_modes() {
+        let block_script = build_pre_commit_script(false);
+        assert!(block_script.contains(PRE_COMMIT_MARKER));
+        assert!(block_script.contains("ooo hook check --pre-commit"));
+        assert!(block_script.contains("agent-ooo hook check --pre-commit"));
+        assert!(!block_script.contains("--warn-only"));
+        assert!(block_script.contains("exit 0"));
+
+        let warn_script = build_pre_commit_script(true);
+        assert!(warn_script.contains(PRE_COMMIT_MARKER));
+        assert!(warn_script.contains("ooo hook check --pre-commit --warn-only"));
+        assert!(warn_script.contains("agent-ooo hook check --pre-commit --warn-only"));
+    }
+
+    #[test]
+    fn test_pre_commit_install_status_uninstall_lifecycle() {
+        let dir = TempDir::new().unwrap();
+
+        // Missing .git fails install
+        assert!(install_pre_commit_hook(dir.path(), false, false).is_err());
+
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+
+        let status_empty = status_pre_commit_hook(dir.path()).unwrap();
+        assert!(status_empty.git_present);
+        assert!(!status_empty.installed);
+        assert!(status_empty.hook_path.ends_with(".git/hooks/pre-commit"));
+
+        let installed = install_pre_commit_hook(dir.path(), false, false).unwrap();
+        assert!(installed.exists());
+        assert!(installed.ends_with(".git/hooks/pre-commit"));
+
+        // Refuses overwrite without --force
+        assert!(install_pre_commit_hook(dir.path(), true, false).is_err());
+
+        // Overwrite with --force switches to --warn-only
+        install_pre_commit_hook(dir.path(), true, true).unwrap();
+        let status_warn = status_pre_commit_hook(dir.path()).unwrap();
+        assert!(status_warn.installed);
+        assert!(status_warn.managed_by_ooo);
+        assert!(status_warn.warn_only);
+        assert!(status_warn.executable);
+
+        // Uninstall removes managed hook
+        uninstall_pre_commit_hook(dir.path(), false).unwrap();
+        assert!(!installed.exists());
+
+        // Custom hook requires --force to uninstall
+        std::fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+        std::fs::write(&installed, "#!/bin/sh\necho custom\n").unwrap();
+        assert!(uninstall_pre_commit_hook(dir.path(), false).is_err());
+        uninstall_pre_commit_hook(dir.path(), true).unwrap();
+        assert!(!installed.exists());
+    }
+
+    #[test]
+    fn test_run_hook_check_pre_commit_blocks_passes_and_warns() {
+        let dir = TempDir::new().unwrap();
+        run_git(dir.path(), &["init"]);
+        run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+        run_git(dir.path(), &["config", "user.name", "Test"]);
+        std::fs::write(dir.path().join("README.md"), "# Clean\n").unwrap();
+        run_git(dir.path(), &["add", "README.md"]);
+        run_git(dir.path(), &["commit", "-m", "init"]);
+
+        // Unstaged/untracked secret passes pre-commit
+        let dummy_aws = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+        std::fs::write(dir.path().join(".env"), format!("AWS={dummy_aws}\n")).unwrap();
+        let pass = run_hook_check_pre_commit(dir.path(), false).unwrap();
+        assert_eq!(pass.outcome, GateOutcome::Pass);
+        assert!(pass.secret_leaks.is_empty());
+
+        // Staged secret blocks by default and warns with warn_only
+        run_git(dir.path(), &["add", ".env"]);
+        let blocked = run_hook_check_pre_commit(dir.path(), false);
+        assert!(blocked.is_err());
+
+        let warned = run_hook_check_pre_commit(dir.path(), true).unwrap();
+        assert_eq!(warned.outcome, GateOutcome::Warn);
+        assert_eq!(warned.secret_leaks.len(), 1);
+        assert_eq!(warned.secret_leaks[0].source, ".env");
+        assert_eq!(warned.secret_leaks[0].secret_type, "aws_access_key");
+    }
+
+    #[test]
+    fn test_pre_commit_check_rejects_range_and_stdin() {
+        let err_range = handle_hook_command(&HookAction::Check {
+            pre_commit: true,
+            warn_only: false,
+            range: Some("HEAD~1..HEAD".to_string()),
+            stdin: false,
+            path: None,
+        })
+        .unwrap_err();
+        assert!(err_range
+            .to_string()
+            .contains("--pre-commit cannot be used with --range or --stdin"));
+
+        let err_stdin = handle_hook_command(&HookAction::Check {
+            pre_commit: true,
+            warn_only: false,
+            range: None,
+            stdin: true,
+            path: None,
+        })
+        .unwrap_err();
+        assert!(err_stdin
+            .to_string()
+            .contains("--pre-commit cannot be used with --range or --stdin"));
     }
 }

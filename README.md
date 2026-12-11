@@ -65,17 +65,20 @@ ooo checkin --all --json
 ooo checkin --json
 ooo spa ~/.claude/projects/<project>/<session>.jsonl
 ooo detox --all
+ooo detox --json
+ooo detox --all --json
 ooo detox --redact-in-place --backup
+ooo detox --redact-in-place --backup --json
 ```
 
 Pass `-y` (or `--latest`) to skip the interactive session picker and automatically select the most recent active session. Non-interactive agent shells (`ANTIGRAVITY_AGENT=1`, `CLAUDECODE=1`, `CI=1`, or `TERM=dumb`) automatically select the latest session without blocking.
 
-You can also book individual treatments (`checkin`, `detox`, `reset`, `discharge`, `export`, `hook`, `init-skill`) a la carte. Run `ooo checkin --card` to render a compact, screenshot-ready terminal vitals card (without the ASCII banner), run `ooo checkin --doctor` to run the Schema Drift Doctor across all 7 discovered harnesses (or a single transcript), run `ooo checkin --all` (or `-a`, optionally with `--json`) to aggregate machine-wide fleet vitals, Guest Condition distribution, Rot Index metrics, model tier mix, and cumulative API token + USD spend across all 7 harnesses, or run `ooo detox --all` (or `-a`) to run a machine-wide credential posture scan across every discovered session on the host.
+You can also book individual treatments (`checkin`, `detox`, `reset`, `discharge`, `export`, `hook`, `init-skill`) a la carte. Run `ooo checkin --card` to render a compact, screenshot-ready terminal vitals card (without the ASCII banner), run `ooo checkin --doctor` to run the Schema Drift Doctor across all 7 discovered harnesses (or a single transcript), run `ooo checkin --all` (or `-a`, optionally with `--json`) to aggregate machine-wide fleet vitals, Guest Condition distribution, Rot Index metrics, model tier mix, and cumulative API token + USD spend across all 7 harnesses, or run `ooo detox --all` (or `-a`, optionally with `--json`) to run a machine-wide credential posture scan across every discovered session on the host.
 
 ### The 4-step treatment
 
 1. **Checkin (Intake, guest vitals & triage):** Admits the session to the spa, parses the transcript in a constant-memory stream (ignoring sidechain sub-queries), extracts guest vitals (agent harness, model ID, tool cadence and error rate, top tools, thinking ratio, and token pace), detects identical tool-and-argument loop locks, and assigns a 4-tier wellness condition (`Elite`, `Fit`, `Fair`, `Fatigued`) alongside a multi-factor "Rot Index." Pass `--card` to output a compact, color-coded ANSI terminal vitals card summarizing condition, rot index, top tools, API spend, and leaked secret counts, pass `--doctor` to audit transcript parsing coverage across all 7 harnesses for schema drift, unrecognized tool keys, or missing token/model telemetry, pass `--all` (`-a`) for a machine-wide fleet vitals and token FinOps rollup across all 7 harnesses, or pass `--json` for machine-readable JSON output.
-2. **Detox (Deep-tissue cleanse & credential hygiene):** Uses a fast-path byte-slice pre-filter in `sanitizer.rs` before regex or JSON DOM parsing to strip terminal ANSI escape codes and detect or mask leaked secrets (Anthropic, OpenAI, Google, GitHub, AWS, Bearer tokens, PEM private keys, and JWTs including decoded `role` claims such as `service_role`), pins Generation 0 system directives and durable user anchors, and spills payloads over 512 KB into `blake3` content-addressed cold storage while recording CAS recall handles. Pass `--all` (`-a`) to run a machine-wide credential posture audit across all discovered agent sessions, or pass `--redact-in-place` (optionally with `--backup` for a `blake3`-verified `.bak` copy) to atomically scrub leaked credentials from source transcripts (including sibling `transcript_full.jsonl` files) while preserving line endings and clean turns byte-for-byte.
+2. **Detox (Deep-tissue cleanse & credential hygiene):** Uses a fast-path byte-slice pre-filter in `sanitizer.rs` before regex or JSON DOM parsing to strip terminal ANSI escape codes and detect or mask leaked secrets (Anthropic, OpenAI, Google, GitHub, AWS, Bearer tokens, PEM private keys, and JWTs including decoded `role` claims such as `service_role`), pins Generation 0 system directives and durable user anchors, and spills payloads over 512 KB into `blake3` content-addressed cold storage while recording CAS recall handles. Pass `--all` (`-a`) to run a machine-wide credential posture audit across all discovered agent sessions, pass `--redact-in-place` (optionally with `--backup` for a `blake3`-verified `.bak` copy) to atomically scrub leaked credentials from source transcripts (including sibling `transcript_full.jsonl` files) while preserving line endings and clean turns byte-for-byte, or pass `--json` for machine-readable JSON output across single-session, fleet (`--all --json`), and in-place (`--redact-in-place --json`) modes.
 3. **Reset (Structural alignment & state compaction):** Correlates tool calls and outcomes across turns (`EventStream`), severs recursive intent-hash error loops within a 6-event sliding window, extracts durable user directives (`NegativeConstraint`) across the full session, captures `validIf`-bound host git registers, and locks both session metadata and the refreshed `gen0Arena` + `transientArena` conversation turns into a zero-copy Cap'n Proto checkpoint (`checkpoint.capnp`) alongside a portable JSON copy.
 4. **Discharge (Exit exam, cold-storage recall & spa report):** Runs the 5-check zero-LLM canary suite (`checkpoint_structural_integrity`, `unresolved_tool_failure`, `unverified_late_edit`, `stub_or_conflict_injection` via streaming `git diff -U0 HEAD`, and `environment_register_freshness` for git HEAD drift), evaluates exit wellness (`Elite`, `Fit`, `Fair`, `Fatigued`), supports bounded cold-storage payload retrieval (`ooo discharge --recall <blake3>`), and issues `.agent-ooo/spa_report.md` and `spa_report.json`.
 
@@ -101,13 +104,20 @@ ooo init-skill
 # Install pre-push git hook running ooo hook check before git push
 ooo hook install
 
-# Install in non-blocking warn-only mode
+# Install pre-commit secret hygiene hook (.git/hooks/pre-commit)
+ooo hook install --pre-commit
+
+# Install in non-blocking warn-only mode (pre-push or pre-commit)
 ooo hook install --warn-only
+ooo hook install --pre-commit --warn-only
 
 # Inspect hook status, run the gate manually, or remove the hook
 ooo hook status
+ooo hook status --pre-commit
 ooo hook check
+ooo hook check --pre-commit
 ooo hook uninstall
+ooo hook uninstall --pre-commit
 
 # Or install skill bundle + pre-push hook together:
 ooo init-skill --hooks
@@ -120,7 +130,7 @@ ooo init-skill -H claude --target .claude/skills/agent-ooo
 ooo init-skill --stdout
 ```
 
-The `ooo hook check` gate verifies `.agent-ooo/` checkpoint canaries (when present), scans `.agent-ooo/` artifacts, unpushed git commit diffs, staged/unstaged tracked diffs, and bounded untracked files for leaked credentials, and blocks `git push` unless `--warn-only` is active. The generated skill teaches agents when to book each treatment (`checkin`, `detox`, `spa`, `discharge`, `export`) and provides harness configuration examples for Antigravity, Claude Code, Cursor, Codex CLI, and Git lifecycle hooks.
+The `ooo hook check` pre-push gate verifies `.agent-ooo/` checkpoint canaries (when present), scans `.agent-ooo/` artifacts, unpushed git commit diffs, staged/unstaged tracked diffs, and bounded untracked files for leaked credentials, and blocks `git push` unless `--warn-only` is active. Passing `--pre-commit` focuses strictly on staged git index diffs (`git diff --cached -U0`) so `git commit` blocks staged secret leaks without failing on stale checkpoints or untracked files. The generated skill teaches agents when to book each treatment (`checkin`, `detox`, `spa`, `discharge`, `export`) and provides harness configuration examples for Antigravity, Claude Code, Cursor, Codex CLI, and Git lifecycle hooks.
 
 ### GitHub Actions CI gate
 

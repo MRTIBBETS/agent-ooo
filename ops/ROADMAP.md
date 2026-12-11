@@ -42,7 +42,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
 
 ## Phase D: Ecosystem integrations, custom rules, & publish automation (`v0.4.x` -> `v0.5.0`)
 
-- [ ] **D1. `ooo detox --json` & Pre-Commit Hook Support (`ooo hook install --pre-commit`):**
+- [x] **D1. `ooo detox --json` & Pre-Commit Hook Support (`ooo hook install --pre-commit`) (`Cycle 13`):**
   - Add `--json` output to `ooo detox` (including `--all --json` fleet credential posture reporting) for CI/automation parity with `ooo checkin --json`, and add `--pre-commit` support to `ooo hook install` / `uninstall` / `status` / `check` to block staged credential leaks before commits are created.
 - [ ] **D2. Custom Secret Pattern Rules (`.agent-ooo/rules.toml`):**
   - Allow teams to configure bounded custom regex and fast-path prefix detectors (such as internal API key prefixes, Slack `xoxb-` tokens, or Stripe `rk_live_` keys) in `.agent-ooo/rules.toml` for `sanitizer.rs` and `gate.rs` with zero unbounded allocations.

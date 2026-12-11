@@ -299,6 +299,63 @@ fn scan_untracked_files(
     let _ = child.wait();
 }
 
+fn determine_gate_outcome(
+    canary_report: Option<&CanaryReport>,
+    secret_leaks: &[SecretLeakLocation],
+    mode: GateMode,
+) -> GateOutcome {
+    let has_fail_canary = canary_report
+        .is_some_and(|r| !r.structural_integrity || r.behavioral_status == CanaryStatus::Fail);
+    let has_warn_canary = canary_report.is_some_and(|r| r.behavioral_status == CanaryStatus::Warn);
+    let has_secrets = !secret_leaks.is_empty();
+
+    if has_fail_canary || has_secrets {
+        match mode {
+            GateMode::Block => GateOutcome::Block,
+            GateMode::WarnOnly => GateOutcome::Warn,
+        }
+    } else if has_warn_canary {
+        GateOutcome::Warn
+    } else {
+        GateOutcome::Pass
+    }
+}
+
+/// Evaluates the pre-commit secret hygiene gate against staged git index changes in `workspace_dir`.
+pub fn evaluate_pre_commit_gate(
+    workspace_dir: &Path,
+    mode: GateMode,
+) -> Result<CanaryGateReport, crate::OooError> {
+    let start = Instant::now();
+    let mut line_buf = String::with_capacity(512);
+    let mut secret_leaks: Vec<SecretLeakLocation> = Vec::new();
+    let mut files_scanned = 0usize;
+
+    if workspace_dir.join(".git").exists() {
+        let mut diff_lines_remaining = MAX_DIFF_LINES;
+        stream_git_diff_command(
+            workspace_dir,
+            &["diff", "--cached", "-U0"],
+            &mut line_buf,
+            &mut secret_leaks,
+            &mut diff_lines_remaining,
+            &mut files_scanned,
+        );
+    }
+
+    let outcome = determine_gate_outcome(None, &secret_leaks, mode);
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(CanaryGateReport {
+        outcome,
+        mode,
+        canary_report: None,
+        secret_leaks,
+        files_scanned,
+        elapsed_ms,
+    })
+}
+
 /// Evaluates the pre-push canary and secret hygiene gate for `workspace_dir`.
 pub fn evaluate_pre_push_gate(
     workspace_dir: &Path,
@@ -425,24 +482,7 @@ pub fn evaluate_pre_push_gate(
         );
     }
 
-    let has_fail_canary = canary_report
-        .as_ref()
-        .is_some_and(|r| !r.structural_integrity || r.behavioral_status == CanaryStatus::Fail);
-    let has_warn_canary = canary_report
-        .as_ref()
-        .is_some_and(|r| r.behavioral_status == CanaryStatus::Warn);
-    let has_secrets = !secret_leaks.is_empty();
-
-    let outcome = if has_fail_canary || has_secrets {
-        match mode {
-            GateMode::Block => GateOutcome::Block,
-            GateMode::WarnOnly => GateOutcome::Warn,
-        }
-    } else if has_warn_canary {
-        GateOutcome::Warn
-    } else {
-        GateOutcome::Pass
-    };
+    let outcome = determine_gate_outcome(canary_report.as_ref(), &secret_leaks, mode);
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -608,5 +648,104 @@ mod tests {
             evaluate_pre_push_gate(dir.path(), GateMode::WarnOnly, &[head_sha]).unwrap();
         assert_eq!(report_show.outcome, GateOutcome::Warn);
         assert_eq!(report_show.secret_leaks.len(), 1);
+    }
+
+    #[test]
+    fn test_pre_commit_clean_staged_initial_repo_passes() {
+        let dir = TempDir::new().unwrap();
+        init_git_repo(dir.path());
+
+        std::fs::write(dir.path().join("README.md"), "# Initial staged file\n").unwrap();
+        run_git(dir.path(), &["add", "README.md"]);
+
+        let report = evaluate_pre_commit_gate(dir.path(), GateMode::Block).unwrap();
+        assert_eq!(report.outcome, GateOutcome::Pass);
+        assert!(report.canary_report.is_none());
+        assert!(report.secret_leaks.is_empty());
+        assert_eq!(report.files_scanned, 1);
+    }
+
+    #[test]
+    fn test_pre_commit_staged_secret_blocks_and_warns_with_masked_preview() {
+        let dir = TempDir::new().unwrap();
+        init_git_repo(dir.path());
+
+        std::fs::write(dir.path().join("config.rs"), "pub fn ok() {}\n").unwrap();
+        run_git(dir.path(), &["add", "config.rs"]);
+        run_git(dir.path(), &["commit", "-m", "base"]);
+
+        // Modified file with staged AWS secret on line 2
+        let dummy_aws = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+        std::fs::write(
+            dir.path().join("config.rs"),
+            format!("pub fn ok() {{}}\npub const KEY: &str = \"{dummy_aws}\";\n"),
+        )
+        .unwrap();
+        run_git(dir.path(), &["add", "config.rs"]);
+
+        // Newly added file with staged Anthropic secret on line 1
+        let dummy_ant = concat!("sk-ant-", "api03-AbCdEfGhIjKlMnOpQrStUvWx");
+        std::fs::write(dir.path().join(".env"), format!("ANTHROPIC={dummy_ant}\n")).unwrap();
+        run_git(dir.path(), &["add", ".env"]);
+
+        let blocked = evaluate_pre_commit_gate(dir.path(), GateMode::Block).unwrap();
+        assert_eq!(blocked.outcome, GateOutcome::Block);
+        assert!(blocked.canary_report.is_none());
+        assert_eq!(blocked.secret_leaks.len(), 2);
+
+        let aws_leak = blocked
+            .secret_leaks
+            .iter()
+            .find(|l| l.source == "config.rs")
+            .expect("config.rs leak");
+        assert_eq!(aws_leak.line, 2);
+        assert_eq!(aws_leak.secret_type, "aws_access_key");
+        assert_eq!(aws_leak.masked_preview, "AKIAABC...MNOP");
+        assert_ne!(aws_leak.masked_preview, dummy_aws);
+
+        let ant_leak = blocked
+            .secret_leaks
+            .iter()
+            .find(|l| l.source == ".env")
+            .expect(".env leak");
+        assert_eq!(ant_leak.line, 1);
+        assert_eq!(ant_leak.secret_type, "anthropic_api_key");
+        assert_eq!(ant_leak.masked_preview, "sk-ant-...UvWx");
+        assert_ne!(ant_leak.masked_preview, dummy_ant);
+
+        let warned = evaluate_pre_commit_gate(dir.path(), GateMode::WarnOnly).unwrap();
+        assert_eq!(warned.outcome, GateOutcome::Warn);
+        assert_eq!(warned.secret_leaks.len(), 2);
+    }
+
+    #[test]
+    fn test_pre_commit_ignores_unstaged_and_untracked_secrets() {
+        let dir = TempDir::new().unwrap();
+        init_git_repo(dir.path());
+
+        std::fs::write(dir.path().join("clean.txt"), "initial\n").unwrap();
+        run_git(dir.path(), &["add", "clean.txt"]);
+        run_git(dir.path(), &["commit", "-m", "base"]);
+
+        // Stage a clean change
+        std::fs::write(dir.path().join("clean.txt"), "initial\nstaged ok\n").unwrap();
+        run_git(dir.path(), &["add", "clean.txt"]);
+
+        // Write an unstaged modification with a secret and an untracked file with a secret
+        let dummy_aws = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+        std::fs::write(
+            dir.path().join("clean.txt"),
+            format!("initial\nstaged ok\nunstaged {dummy_aws}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".env.untracked"),
+            format!("AWS={dummy_aws}\n"),
+        )
+        .unwrap();
+
+        let report = evaluate_pre_commit_gate(dir.path(), GateMode::Block).unwrap();
+        assert_eq!(report.outcome, GateOutcome::Pass);
+        assert!(report.secret_leaks.is_empty());
     }
 }

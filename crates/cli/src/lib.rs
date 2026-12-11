@@ -65,6 +65,9 @@ pub enum Commands {
         /// Create and verify a .bak copy before replacing a modified transcript in place (requires --redact-in-place)
         #[arg(long)]
         backup: bool,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Step 3: Sever error loops and write zero-copy checkpoints.
     #[command(display_order = 4)]
@@ -124,7 +127,7 @@ pub enum Commands {
         #[arg(long)]
         stdout: bool,
     },
-    /// Manage and execute the Git pre-push canary and secret hygiene gate.
+    /// Manage and execute Git pre-push canary and pre-commit secret hygiene gates.
     #[command(display_order = 9)]
     Hook {
         #[command(subcommand)]
@@ -139,6 +142,7 @@ pub fn run() -> anyhow::Result<()> {
         || matches!(&cli.command, Some(Commands::InitSkill { stdout: true, .. }))
         || matches!(&cli.command, Some(Commands::Checkin { card: true, .. }))
         || matches!(&cli.command, Some(Commands::Checkin { json: true, .. }))
+        || matches!(&cli.command, Some(Commands::Detox { json: true, .. }))
         || matches!(
             &cli.command,
             Some(Commands::Hook {
@@ -241,14 +245,17 @@ pub fn run() -> anyhow::Result<()> {
             all,
             redact_in_place,
             backup,
+            json,
         }) => {
-            validate_detox_flags(*redact_in_place, *backup)?;
-            println!(
-                "{} Syntactic cleanse initiated...",
-                "[DETOX]".bold().yellow()
-            );
+            validate_detox_flags(*redact_in_place, *backup, *all, transcript.is_some())?;
+            if !*json {
+                println!(
+                    "{} Syntactic cleanse initiated...",
+                    "[DETOX]".bold().yellow()
+                );
+            }
             if *redact_in_place {
-                handle_detox_in_place(transcript.as_deref(), cli.latest, *all, *backup)?;
+                handle_detox_in_place(transcript.as_deref(), cli.latest, *all, *backup, *json)?;
                 return Ok(());
             }
             if *all {
@@ -274,79 +281,102 @@ pub fn run() -> anyhow::Result<()> {
                     }
                 }
 
-                if skipped_sessions > 0 {
-                    println!(
-                        "Sessions Scanned: {} ({} unreadable skipped) | Sessions With Secrets: {} | Total Occurrences: {}",
-                        candidates.len().saturating_sub(skipped_sessions),
+                if *json {
+                    let fleet_report = build_detox_fleet_report(
+                        candidates.len(),
                         skipped_sessions,
                         sessions_with_secrets,
-                        total_occurrences
+                        total_occurrences,
+                        &reports,
                     );
+                    println!("{}", serde_json::to_string_pretty(&fleet_report)?);
                 } else {
-                    println!(
-                        "Sessions Scanned: {} | Sessions With Secrets: {} | Total Occurrences: {}",
-                        candidates.len(),
-                        sessions_with_secrets,
-                        total_occurrences
-                    );
-                }
-
-                if sessions_with_secrets == 0 {
-                    println!(
-                        "{}",
-                        "Clean bill of health: No leaked secrets detected across any discovered sessions."
-                            .green()
-                            .bold()
-                    );
-                } else {
-                    for (candidate, report) in &reports {
-                        let session_id = discovery::session_id_for(&candidate.path);
+                    if skipped_sessions > 0 {
                         println!(
-                            "\n[{}] {} ({} distinct, {} total)",
-                            candidate.agent_type.bold(),
-                            session_id,
-                            report.distinct_secrets,
-                            report.total_occurrences
+                            "Sessions Scanned: {} ({} unreadable skipped) | Sessions With Secrets: {} | Total Occurrences: {}",
+                            candidates.len().saturating_sub(skipped_sessions),
+                            skipped_sessions,
+                            sessions_with_secrets,
+                            total_occurrences
                         );
-                        for finding in &report.findings {
+                    } else {
+                        println!(
+                            "Sessions Scanned: {} | Sessions With Secrets: {} | Total Occurrences: {}",
+                            candidates.len(),
+                            sessions_with_secrets,
+                            total_occurrences
+                        );
+                    }
+
+                    if sessions_with_secrets == 0 {
+                        println!(
+                            "{}",
+                            "Clean bill of health: No leaked secrets detected across any discovered sessions."
+                                .green()
+                                .bold()
+                        );
+                    } else {
+                        for (candidate, report) in &reports {
+                            let session_id = discovery::session_id_for(&candidate.path);
                             println!(
-                                "  * {} [{}]: {} occurrence(s) (lines {}..{})",
-                                finding.secret_type.bold(),
-                                finding.masked_preview,
-                                finding.occurrences,
-                                finding.first_line,
-                                finding.last_line
+                                "\n[{}] {} ({} distinct, {} total)",
+                                candidate.agent_type.bold(),
+                                session_id,
+                                report.distinct_secrets,
+                                report.total_occurrences
                             );
+                            for finding in &report.findings {
+                                println!(
+                                    "  * {} [{}]: {} occurrence(s) (lines {}..{})",
+                                    finding.secret_type.bold(),
+                                    finding.masked_preview,
+                                    finding.occurrences,
+                                    finding.first_line,
+                                    finding.last_line
+                                );
+                            }
                         }
                     }
                 }
                 return Ok(());
             }
 
-            let path =
-                discovery::resolve_transcript_path_with_mode(transcript.as_deref(), cli.latest)
-                    .map_err(|e| anyhow::anyhow!(e))?;
+            let path = discovery::resolve_transcript_path_with_mode(
+                transcript.as_deref(),
+                cli.latest || *json,
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
             let current_dir = env::current_dir()?;
             let (_, receipt) = detox_pipeline::execute_detox(&path, &current_dir)
                 .map_err(|e| anyhow::anyhow!(e))?;
             let scan = agent_ooo_core::detox::sanitizer::scan_transcript_secrets(&path)?;
-            println!(
-                "Raw Bytes: {} | Sanitized Bytes: {} | Spilled Payloads: {}",
-                receipt.raw_bytes, receipt.sanitized_bytes, receipt.spilled_payloads_count
-            );
-            println!(
-                "Secrets Masked: {} total across {} distinct credential(s)",
-                scan.total_occurrences, scan.distinct_secrets
-            );
-            for finding in &scan.findings {
+            if *json {
+                let report = DetoxJsonReport {
+                    session_id: discovery::session_id_for(&path),
+                    scanned_path: scan.scanned_path.clone(),
+                    receipt,
+                    secrets: scan,
+                };
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
                 println!(
-                    "  * {} [{}]: {} occurrence(s) (lines {}..{})",
-                    finding.secret_type.bold(),
-                    finding.masked_preview,
-                    finding.occurrences,
-                    finding.first_line,
-                    finding.last_line
+                    "Raw Bytes: {} | Sanitized Bytes: {} | Spilled Payloads: {}",
+                    receipt.raw_bytes, receipt.sanitized_bytes, receipt.spilled_payloads_count
                 );
+                println!(
+                    "Secrets Masked: {} total across {} distinct credential(s)",
+                    scan.total_occurrences, scan.distinct_secrets
+                );
+                for finding in &scan.findings {
+                    println!(
+                        "  * {} [{}]: {} occurrence(s) (lines {}..{})",
+                        finding.secret_type.bold(),
+                        finding.masked_preview,
+                        finding.occurrences,
+                        finding.first_line,
+                        finding.last_line
+                    );
+                }
             }
         }
         Some(Commands::Reset { transcript }) => {
@@ -944,9 +974,96 @@ fn print_doctor_report(report: &doctor::DoctorReport) {
     }
 }
 
-fn validate_detox_flags(redact_in_place: bool, backup: bool) -> anyhow::Result<()> {
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DetoxJsonReport {
+    pub session_id: String,
+    pub scanned_path: String,
+    pub receipt: agent_ooo_core::detox::DetoxReceipt,
+    pub secrets: agent_ooo_core::detox::sanitizer::TranscriptScanReport,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DetoxFleetSessionReport {
+    pub session_id: String,
+    pub agent_harness: String,
+    pub scanned_path: String,
+    pub lines_scanned: usize,
+    pub distinct_secrets: usize,
+    pub total_occurrences: usize,
+    pub findings: Vec<agent_ooo_core::detox::sanitizer::SecretFinding>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DetoxFleetReport {
+    pub sessions_discovered: usize,
+    pub sessions_scanned: usize,
+    pub skipped_sessions: usize,
+    pub sessions_with_secrets: usize,
+    pub total_occurrences: usize,
+    pub reports: Vec<DetoxFleetSessionReport>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DetoxInPlaceError {
+    pub target_path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DetoxInPlaceReport {
+    pub targets_scanned: usize,
+    pub files_modified: usize,
+    pub total_redactions: usize,
+    pub backups_verified: usize,
+    pub failed: usize,
+    pub receipts: Vec<agent_ooo_core::detox::scrub::InPlaceRedactionReceipt>,
+    pub errors: Vec<DetoxInPlaceError>,
+}
+
+fn build_detox_fleet_report(
+    sessions_discovered: usize,
+    skipped_sessions: usize,
+    sessions_with_secrets: usize,
+    total_occurrences: usize,
+    reports: &[(
+        &discovery::SessionCandidate,
+        agent_ooo_core::detox::sanitizer::TranscriptScanReport,
+    )],
+) -> DetoxFleetReport {
+    let session_reports = reports
+        .iter()
+        .map(|(candidate, report)| DetoxFleetSessionReport {
+            session_id: discovery::session_id_for(&candidate.path),
+            agent_harness: candidate.agent_type.clone(),
+            scanned_path: report.scanned_path.clone(),
+            lines_scanned: report.lines_scanned,
+            distinct_secrets: report.distinct_secrets,
+            total_occurrences: report.total_occurrences,
+            findings: report.findings.clone(),
+        })
+        .collect();
+
+    DetoxFleetReport {
+        sessions_discovered,
+        sessions_scanned: sessions_discovered.saturating_sub(skipped_sessions),
+        skipped_sessions,
+        sessions_with_secrets,
+        total_occurrences,
+        reports: session_reports,
+    }
+}
+
+fn validate_detox_flags(
+    redact_in_place: bool,
+    backup: bool,
+    all: bool,
+    has_transcript: bool,
+) -> anyhow::Result<()> {
     if backup && !redact_in_place {
         anyhow::bail!("--backup requires --redact-in-place");
+    }
+    if all && has_transcript {
+        anyhow::bail!("--all cannot be used with an explicit transcript path");
     }
     Ok(())
 }
@@ -995,11 +1112,13 @@ fn handle_detox_in_place(
     latest: bool,
     all: bool,
     backup: bool,
+    json: bool,
 ) -> anyhow::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    let mut targets = Vec::new();
+
     if all {
         let candidates = discovery::discover_recent_transcripts();
-        let mut seen = std::collections::HashSet::new();
-        let mut targets = Vec::new();
         for candidate in &candidates {
             for target in agent_ooo_core::detox::scrub::resolve_in_place_targets(&candidate.path) {
                 if seen.insert(target.clone()) {
@@ -1007,38 +1126,83 @@ fn handle_detox_in_place(
                 }
             }
         }
+    } else {
+        let path = discovery::resolve_transcript_path_with_mode(transcript, latest || json)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        for target in agent_ooo_core::detox::scrub::resolve_in_place_targets(&path) {
+            if seen.insert(target.clone()) {
+                targets.push(target);
+            }
+        }
+    }
 
-        let mut scanned = 0usize;
-        let mut modified = 0usize;
-        let mut total_redactions = 0usize;
-        let mut backups_verified = 0usize;
-        let mut failed = 0usize;
+    let mut targets_scanned = 0usize;
+    let mut files_modified = 0usize;
+    let mut total_redactions = 0usize;
+    let mut backups_verified = 0usize;
+    let mut failed = 0usize;
+    let mut receipts = Vec::new();
+    let mut errors = Vec::new();
 
-        for target in &targets {
-            match agent_ooo_core::detox::scrub::redact_transcript_in_place(target, backup) {
-                Ok(receipt) => {
-                    scanned += 1;
-                    if receipt.modified {
-                        modified += 1;
-                        total_redactions += receipt.redactions_count;
-                        if receipt.backup_verified {
-                            backups_verified += 1;
-                        }
-                        print_in_place_receipt(&receipt);
+    for target in &targets {
+        match agent_ooo_core::detox::scrub::redact_transcript_in_place(target, backup) {
+            Ok(receipt) => {
+                targets_scanned += 1;
+                if receipt.modified {
+                    files_modified += 1;
+                    total_redactions += receipt.redactions_count;
+                    if receipt.backup_verified {
+                        backups_verified += 1;
                     }
                 }
-                Err(err) => {
-                    failed += 1;
+                if json {
+                    if !all || receipt.modified {
+                        receipts.push(receipt);
+                    }
+                } else if !all || receipt.modified {
+                    print_in_place_receipt(&receipt);
+                }
+            }
+            Err(err) => {
+                if !all && !json {
+                    return Err(anyhow::anyhow!(err));
+                }
+                failed += 1;
+                if json {
+                    errors.push(DetoxInPlaceError {
+                        target_path: target.display().to_string(),
+                        error: err.to_string(),
+                    });
+                } else {
                     eprintln!("  {} {}: {}", "[ERROR]".red().bold(), target.display(), err);
                 }
             }
         }
+    }
 
+    if json {
+        let report = DetoxInPlaceReport {
+            targets_scanned,
+            files_modified,
+            total_redactions,
+            backups_verified,
+            failed,
+            receipts,
+            errors,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if failed > 0 {
+            anyhow::bail!("{} target(s) failed during in-place redaction.", failed);
+        }
+        return Ok(());
+    }
+
+    if all {
         println!(
             "Targets Scanned: {} | Files Modified: {} | Total Redactions: {} | Backups Verified: {} | Errors: {}",
-            scanned, modified, total_redactions, backups_verified, failed
+            targets_scanned, files_modified, total_redactions, backups_verified, failed
         );
-        if modified == 0 && failed == 0 {
+        if files_modified == 0 && failed == 0 {
             println!(
                 "{}",
                 "Clean bill of health: No leaked secrets required in-place redaction."
@@ -1049,20 +1213,6 @@ fn handle_detox_in_place(
         if failed > 0 {
             anyhow::bail!("{} target(s) failed during in-place redaction.", failed);
         }
-        return Ok(());
-    }
-
-    let path = discovery::resolve_transcript_path_with_mode(transcript, latest)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    let targets = agent_ooo_core::detox::scrub::resolve_in_place_targets(&path);
-    let mut seen = std::collections::HashSet::new();
-    for target in targets {
-        if !seen.insert(target.clone()) {
-            continue;
-        }
-        let receipt = agent_ooo_core::detox::scrub::redact_transcript_in_place(&target, backup)
-            .map_err(|e| anyhow::anyhow!(e))?;
-        print_in_place_receipt(&receipt);
     }
     Ok(())
 }
@@ -1383,11 +1533,13 @@ mod tests {
                 all,
                 redact_in_place,
                 backup,
+                json,
             }) => {
                 assert!(all);
                 assert_eq!(transcript, None);
                 assert!(!redact_in_place);
                 assert!(!backup);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1400,11 +1552,13 @@ mod tests {
                 all,
                 redact_in_place,
                 backup,
+                json,
             }) => {
                 assert!(all);
                 assert_eq!(transcript, None);
                 assert!(!redact_in_place);
                 assert!(!backup);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1417,11 +1571,13 @@ mod tests {
                 all,
                 redact_in_place,
                 backup,
+                json,
             }) => {
                 assert!(!all);
                 assert_eq!(transcript, Some("custom.jsonl".to_string()));
                 assert!(!redact_in_place);
                 assert!(!backup);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1437,11 +1593,13 @@ mod tests {
                 all,
                 redact_in_place,
                 backup,
+                json,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!all);
                 assert!(redact_in_place);
                 assert!(!backup);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1460,11 +1618,13 @@ mod tests {
                 all,
                 redact_in_place,
                 backup,
+                json,
             }) => {
                 assert_eq!(transcript, Some("session.jsonl".to_string()));
                 assert!(!all);
                 assert!(redact_in_place);
                 assert!(backup);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1478,22 +1638,173 @@ mod tests {
                 all,
                 redact_in_place,
                 backup,
+                json,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(all);
                 assert!(redact_in_place);
                 assert!(backup);
+                assert!(!json);
             }
             _ => panic!("Expected Commands::Detox"),
         }
 
-        assert!(validate_detox_flags(false, false).is_ok());
-        assert!(validate_detox_flags(true, false).is_ok());
-        assert!(validate_detox_flags(true, true).is_ok());
-        let err = validate_detox_flags(false, true).unwrap_err();
-        assert!(err
+        assert!(validate_detox_flags(false, false, false, false).is_ok());
+        assert!(validate_detox_flags(true, false, false, false).is_ok());
+        assert!(validate_detox_flags(true, true, true, false).is_ok());
+
+        let err_backup = validate_detox_flags(false, true, false, false).unwrap_err();
+        assert!(err_backup
             .to_string()
             .contains("--backup requires --redact-in-place"));
+
+        let err_all_path = validate_detox_flags(false, false, true, true).unwrap_err();
+        assert!(err_all_path
+            .to_string()
+            .contains("--all cannot be used with an explicit transcript path"));
+    }
+
+    #[test]
+    fn test_cli_detox_json_flag_parsing_and_serialization() {
+        let cli_json = Cli::try_parse_from(["ooo", "detox", "--json"]).expect("parse detox --json");
+        match cli_json.command {
+            Some(Commands::Detox {
+                transcript,
+                all,
+                redact_in_place,
+                backup,
+                json,
+            }) => {
+                assert_eq!(transcript, None);
+                assert!(!all);
+                assert!(!redact_in_place);
+                assert!(!backup);
+                assert!(json);
+            }
+            _ => panic!("Expected Commands::Detox"),
+        }
+
+        let cli_all_json = Cli::try_parse_from(["ooo", "detox", "--all", "--json"])
+            .expect("parse detox --all --json");
+        match cli_all_json.command {
+            Some(Commands::Detox {
+                transcript,
+                all,
+                redact_in_place,
+                backup,
+                json,
+            }) => {
+                assert_eq!(transcript, None);
+                assert!(all);
+                assert!(!redact_in_place);
+                assert!(!backup);
+                assert!(json);
+            }
+            _ => panic!("Expected Commands::Detox"),
+        }
+
+        let cli_in_place_json = Cli::try_parse_from([
+            "ooo",
+            "detox",
+            "--redact-in-place",
+            "--backup",
+            "--json",
+            "session.jsonl",
+        ])
+        .expect("parse detox --redact-in-place --backup --json");
+        match cli_in_place_json.command {
+            Some(Commands::Detox {
+                transcript,
+                all,
+                redact_in_place,
+                backup,
+                json,
+            }) => {
+                assert_eq!(transcript, Some("session.jsonl".to_string()));
+                assert!(!all);
+                assert!(redact_in_place);
+                assert!(backup);
+                assert!(json);
+            }
+            _ => panic!("Expected Commands::Detox"),
+        }
+
+        // Verify DetoxJsonReport serialization structure
+        let single_report = DetoxJsonReport {
+            session_id: "sess-123".to_string(),
+            scanned_path: "/tmp/transcript.jsonl".to_string(),
+            receipt: agent_ooo_core::detox::DetoxReceipt {
+                raw_bytes: 1200,
+                sanitized_bytes: 980,
+                evicted_tokens: 0,
+                evicted_bytes: 0,
+                spilled_payloads_count: 1,
+                redactions_count: 2,
+                recall_handles: vec!["abc123".to_string()],
+            },
+            secrets: agent_ooo_core::detox::sanitizer::TranscriptScanReport {
+                session_id: "sess-123".to_string(),
+                scanned_path: "/tmp/transcript.jsonl".to_string(),
+                lines_scanned: 10,
+                total_occurrences: 2,
+                distinct_secrets: 1,
+                findings: vec![agent_ooo_core::detox::sanitizer::SecretFinding {
+                    secret_type: "aws_access_key".to_string(),
+                    masked_preview: "AKIAABC...MNOP".to_string(),
+                    occurrences: 2,
+                    first_line: 3,
+                    last_line: 8,
+                }],
+            },
+        };
+        let single_val: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string_pretty(&single_report).unwrap()).unwrap();
+        assert_eq!(single_val["session_id"], "sess-123");
+        assert_eq!(single_val["scanned_path"], "/tmp/transcript.jsonl");
+        assert_eq!(single_val["receipt"]["raw_bytes"], 1200);
+        assert_eq!(single_val["receipt"]["spilled_payloads_count"], 1);
+        assert_eq!(single_val["secrets"]["distinct_secrets"], 1);
+        assert_eq!(
+            single_val["secrets"]["findings"][0]["masked_preview"],
+            "AKIAABC...MNOP"
+        );
+
+        // Verify DetoxFleetReport serialization structure via build_detox_fleet_report
+        let candidate = discovery::SessionCandidate {
+            path: std::path::PathBuf::from("/tmp/claude/sess-1.jsonl"),
+            modified: std::time::SystemTime::UNIX_EPOCH,
+            agent_type: "Claude Code".to_string(),
+            size_bytes: 512,
+        };
+        let scan = agent_ooo_core::detox::sanitizer::TranscriptScanReport {
+            session_id: "sess-1".to_string(),
+            scanned_path: "/tmp/claude/sess-1.jsonl".to_string(),
+            lines_scanned: 14,
+            total_occurrences: 3,
+            distinct_secrets: 2,
+            findings: vec![agent_ooo_core::detox::sanitizer::SecretFinding {
+                secret_type: "anthropic_api_key".to_string(),
+                masked_preview: "sk-ant-...UvWx".to_string(),
+                occurrences: 3,
+                first_line: 2,
+                last_line: 9,
+            }],
+        };
+        let fleet_report = build_detox_fleet_report(5, 1, 1, 3, &[(&candidate, scan)]);
+        let fleet_val: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string_pretty(&fleet_report).unwrap()).unwrap();
+        assert_eq!(fleet_val["sessions_discovered"], 5);
+        assert_eq!(fleet_val["sessions_scanned"], 4);
+        assert_eq!(fleet_val["skipped_sessions"], 1);
+        assert_eq!(fleet_val["sessions_with_secrets"], 1);
+        assert_eq!(fleet_val["total_occurrences"], 3);
+        assert_eq!(fleet_val["reports"].as_array().unwrap().len(), 1);
+        assert_eq!(fleet_val["reports"][0]["agent_harness"], "Claude Code");
+        assert_eq!(fleet_val["reports"][0]["distinct_secrets"], 2);
+        assert_eq!(
+            fleet_val["reports"][0]["findings"][0]["secret_type"],
+            "anthropic_api_key"
+        );
     }
 
     #[test]
@@ -1622,11 +1933,13 @@ mod tests {
             Some(Commands::Hook {
                 action:
                     hook::HookAction::Install {
+                        pre_commit,
                         warn_only,
                         force,
                         path,
                     },
             }) => {
+                assert!(!pre_commit);
                 assert!(warn_only);
                 assert!(force);
                 assert_eq!(path, Some("/tmp/repo".to_string()));
@@ -1638,7 +1951,10 @@ mod tests {
         assert!(matches!(
             cli_status.command,
             Some(Commands::Hook {
-                action: hook::HookAction::Status { path: None }
+                action: hook::HookAction::Status {
+                    pre_commit: false,
+                    path: None
+                }
             })
         ));
 
@@ -1648,6 +1964,7 @@ mod tests {
             cli_uninstall.command,
             Some(Commands::Hook {
                 action: hook::HookAction::Uninstall {
+                    pre_commit: false,
                     force: true,
                     path: None
                 }
@@ -1668,12 +1985,14 @@ mod tests {
             Some(Commands::Hook {
                 action:
                     hook::HookAction::Check {
+                        pre_commit,
                         warn_only,
                         range,
                         stdin,
                         path,
                     },
             }) => {
+                assert!(!pre_commit);
                 assert!(warn_only);
                 assert_eq!(range, Some("origin/main..HEAD".to_string()));
                 assert!(stdin);
@@ -1682,12 +2001,69 @@ mod tests {
             _ => panic!("Expected Commands::Hook Check"),
         }
 
+        // Pre-commit CLI flag parsing across install, status, uninstall, check
+        let cli_pc_install =
+            Cli::try_parse_from(["ooo", "hook", "install", "--pre-commit", "--warn-only"])
+                .expect("parse hook install --pre-commit");
+        assert!(matches!(
+            cli_pc_install.command,
+            Some(Commands::Hook {
+                action: hook::HookAction::Install {
+                    pre_commit: true,
+                    warn_only: true,
+                    force: false,
+                    path: None
+                }
+            })
+        ));
+
+        let cli_pc_status = Cli::try_parse_from(["ooo", "hook", "status", "--pre-commit"])
+            .expect("parse hook status --pre-commit");
+        assert!(matches!(
+            cli_pc_status.command,
+            Some(Commands::Hook {
+                action: hook::HookAction::Status {
+                    pre_commit: true,
+                    path: None
+                }
+            })
+        ));
+
+        let cli_pc_uninstall = Cli::try_parse_from(["ooo", "hook", "uninstall", "--pre-commit"])
+            .expect("parse hook uninstall --pre-commit");
+        assert!(matches!(
+            cli_pc_uninstall.command,
+            Some(Commands::Hook {
+                action: hook::HookAction::Uninstall {
+                    pre_commit: true,
+                    force: false,
+                    path: None
+                }
+            })
+        ));
+
+        let cli_pc_check = Cli::try_parse_from(["ooo", "hook", "check", "--pre-commit"])
+            .expect("parse hook check --pre-commit");
+        assert!(matches!(
+            cli_pc_check.command,
+            Some(Commands::Hook {
+                action: hook::HookAction::Check {
+                    pre_commit: true,
+                    warn_only: false,
+                    range: None,
+                    stdin: false,
+                    path: None
+                }
+            })
+        ));
+
         // End-to-end execution via handle_hook_command on a temporary repo
         let temp_dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp_dir.path().join(".git")).unwrap();
         let path_str = temp_dir.path().to_string_lossy().to_string();
 
         hook::handle_hook_command(&hook::HookAction::Install {
+            pre_commit: false,
             warn_only: true,
             force: false,
             path: Some(path_str.clone()),
@@ -1699,11 +2075,13 @@ mod tests {
         assert!(script.contains("ooo hook check --warn-only --stdin"));
 
         hook::handle_hook_command(&hook::HookAction::Status {
+            pre_commit: false,
             path: Some(path_str.clone()),
         })
         .expect("status hook");
 
         hook::handle_hook_command(&hook::HookAction::Check {
+            pre_commit: false,
             warn_only: false,
             range: None,
             stdin: false,
@@ -1712,11 +2090,47 @@ mod tests {
         .expect("check clean temp repo");
 
         hook::handle_hook_command(&hook::HookAction::Uninstall {
+            pre_commit: false,
             force: false,
-            path: Some(path_str),
+            path: Some(path_str.clone()),
         })
         .expect("uninstall hook");
         assert!(!hook_file.exists());
+
+        // Pre-commit lifecycle via handle_hook_command
+        hook::handle_hook_command(&hook::HookAction::Install {
+            pre_commit: true,
+            warn_only: false,
+            force: false,
+            path: Some(path_str.clone()),
+        })
+        .expect("install pre-commit hook");
+        let pre_commit_file = temp_dir.path().join(".git/hooks/pre-commit");
+        let pc_script = std::fs::read_to_string(&pre_commit_file).unwrap();
+        assert!(pc_script.contains("ooo hook check --pre-commit"));
+
+        hook::handle_hook_command(&hook::HookAction::Status {
+            pre_commit: true,
+            path: Some(path_str.clone()),
+        })
+        .expect("status pre-commit hook");
+
+        hook::handle_hook_command(&hook::HookAction::Check {
+            pre_commit: true,
+            warn_only: false,
+            range: None,
+            stdin: false,
+            path: Some(path_str.clone()),
+        })
+        .expect("check pre-commit clean temp repo");
+
+        hook::handle_hook_command(&hook::HookAction::Uninstall {
+            pre_commit: true,
+            force: false,
+            path: Some(path_str),
+        })
+        .expect("uninstall pre-commit hook");
+        assert!(!pre_commit_file.exists());
     }
 
     #[test]

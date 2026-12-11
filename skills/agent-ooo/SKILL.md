@@ -68,16 +68,22 @@ What it executes:
 * **CAS spillover:** Offloads payloads over 512 KB into `.agent-ooo/spillover/<blake3>.bin` and records recall handles in `LossManifest`.
 * **Machine-wide audit:** Scans every discovered session on the host across all 7 supported agent harnesses when `--all` is supplied.
 * **Safe in-place scrubbing:** When `--redact-in-place` is passed, streams each target file (including sibling `transcript_full.jsonl` files) line by line into a same-directory temp file, redacts secrets without altering clean lines or stripping ANSI sequences, optionally writes and `blake3`-verifies a `.bak` copy (`--backup`) without clobbering existing backups, and atomically replaces the target file.
+* **Machine-readable JSON (`--json`):** Emits structured JSON reports without the ASCII banner across single-session (`DetoxJsonReport`), fleet (`--all --json`, `DetoxFleetReport`), and in-place (`--redact-in-place --json`, `DetoxInPlaceReport`) modes.
 
 ```bash
 # Detox current session
 ooo detox
 
+# Output machine-readable JSON for the current session
+ooo detox --json
+
 # Machine-wide credential scan across all sessions
 ooo detox --all
+ooo detox --all --json
 
 # Scrub leaked secrets in place with a verified .bak backup
 ooo detox --redact-in-place --backup
+ooo detox --redact-in-place --backup --json
 
 # Scrub all discovered sessions in place with verified backups
 ooo detox --all --redact-in-place --backup
@@ -214,13 +220,18 @@ For OpenAI Codex CLI environments:
 
 ### Git lifecycle hooks
 
-Install a fast pre-push canary and secret hygiene gate that prevents pushing broken, unverified, or credential-leaking code to remotes.
+Install fast pre-push canary and pre-commit secret hygiene gates that prevent committing or pushing broken, unverified, or credential-leaking code to remotes.
 
-1. Install the pre-push hook (or pass `--warn-only` for non-blocking warnings):
+1. Install the pre-push or pre-commit hook (or pass `--warn-only` for non-blocking warnings):
    ```bash
+   # Pre-push canary + secret gate (.git/hooks/pre-push)
    ooo hook install
-   # Non-blocking mode:
    ooo hook install --warn-only
+
+   # Pre-commit staged secret gate (.git/hooks/pre-commit)
+   ooo hook install --pre-commit
+   ooo hook install --pre-commit --warn-only
+
    # Or install alongside the skill bundle:
    ooo init-skill --hooks
    ooo init-hooks
@@ -228,11 +239,14 @@ Install a fast pre-push canary and secret hygiene gate that prevents pushing bro
 2. Manage or run the gate manually at any time:
    ```bash
    ooo hook status
+   ooo hook status --pre-commit
    ooo hook check
+   ooo hook check --pre-commit
    ooo hook check --warn-only
    ooo hook uninstall
+   ooo hook uninstall --pre-commit
    ```
-3. This creates `.git/hooks/pre-push` with executable permissions:
+3. This creates `.git/hooks/pre-push` (or `.git/hooks/pre-commit` when `--pre-commit` is passed) with executable permissions:
    ```bash
    #!/usr/bin/env bash
    # Agent OOO Git Pre-Push Canary Gate
@@ -245,7 +259,7 @@ Install a fast pre-push canary and secret hygiene gate that prevents pushing bro
        exit 0
    fi
    ```
-4. Any `git push` will automatically execute the `.agent-ooo/` canary suite (when a checkpoint exists) and scan unpushed commits, tracked diffs, `.agent-ooo/` artifacts, and untracked files for leaked credentials before pushing.
+4. Any `git commit` with `--pre-commit` installed scans staged git index diffs (`git diff --cached -U0`) for leaked credentials before committing (without failing on stale checkpoints or untracked files). Any `git push` automatically executes the `.agent-ooo/` canary suite (when a checkpoint exists) and scans unpushed commits, tracked diffs, `.agent-ooo/` artifacts, and untracked files for leaked credentials before pushing.
 5. For CI enforcement on pull requests and pushes, add the reusable composite GitHub Action to your workflow (use `fetch-depth: 0` so PR commit ranges resolve locally):
    ```yaml
    - uses: actions/checkout@v4
