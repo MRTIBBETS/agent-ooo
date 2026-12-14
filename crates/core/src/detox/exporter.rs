@@ -1,5 +1,6 @@
 use crate::checkin::discovery;
-use crate::detox::sanitizer::sanitize_content;
+use crate::detox::rules::CustomRuleSet;
+use crate::detox::sanitizer::sanitize_content_with_rules;
 use crate::detox::spillover::manage_spillover_with_handle;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -75,12 +76,13 @@ fn is_structural_key(key: &str) -> bool {
 fn sanitize_value_in_place(
     value: &mut Value,
     workspace_dir: &Path,
+    rules: &CustomRuleSet,
     redactions_count: &mut usize,
     spilled_payloads_count: &mut usize,
 ) {
     match value {
         Value::String(s) => {
-            let (clean, red) = sanitize_content(s);
+            let (clean, red) = sanitize_content_with_rules(s, rules);
             *redactions_count += red;
             let final_str = match manage_spillover_with_handle(&clean, workspace_dir) {
                 Ok((spilled_str, Some(_))) => {
@@ -97,6 +99,7 @@ fn sanitize_value_in_place(
                 sanitize_value_in_place(
                     item,
                     workspace_dir,
+                    rules,
                     redactions_count,
                     spilled_payloads_count,
                 );
@@ -107,7 +110,13 @@ fn sanitize_value_in_place(
                 if is_structural_key(k) {
                     continue;
                 }
-                sanitize_value_in_place(v, workspace_dir, redactions_count, spilled_payloads_count);
+                sanitize_value_in_place(
+                    v,
+                    workspace_dir,
+                    rules,
+                    redactions_count,
+                    spilled_payloads_count,
+                );
             }
         }
         _ => {}
@@ -364,6 +373,7 @@ fn write_turn_normalized<W: Write>(
 fn write_handoff_header<W: Write>(
     session_id: &str,
     workspace_dir: &Path,
+    custom_rules: &CustomRuleSet,
     writer: &mut W,
 ) -> Result<usize, crate::OooError> {
     let spa_json_path = workspace_dir.join(".agent-ooo").join("spa_report.json");
@@ -415,7 +425,7 @@ fn write_handoff_header<W: Write>(
                 if !rules.is_empty() {
                     header.push_str("\n## 2. Reset: pinned user rules\n\n");
                     for rule in rules {
-                        let (clean_rule, _) = sanitize_content(rule);
+                        let (clean_rule, _) = sanitize_content_with_rules(rule, custom_rules);
                         let clean_rule = clean_rule.replace(['(', ')'], "");
                         header.push_str(&format!("* {clean_rule}\n"));
                     }
@@ -553,6 +563,7 @@ pub fn export_transcript<W: Write>(
     writer: &mut W,
 ) -> Result<ExportReceipt, crate::OooError> {
     let session_id = discovery::session_id_for(transcript_path);
+    let rules = CustomRuleSet::load_from_workspace(workspace_dir)?;
 
     // When exporting `HandoffMarkdown` in a workspace whose `.agent-ooo/checkpoint.capnp`
     // already holds the sanitized, loop-severed arena for this session, render directly
@@ -561,7 +572,8 @@ pub fn export_transcript<W: Write>(
         if let Some(persisted_turns) =
             read_checkpoint_arena_turns(workspace_dir, &session_id, max_turns)
         {
-            let mut bytes_written = write_handoff_header(&session_id, workspace_dir, writer)?;
+            let mut bytes_written =
+                write_handoff_header(&session_id, workspace_dir, &rules, writer)?;
             let mut lines_exported = 0usize;
             for turn in &persisted_turns {
                 bytes_written += write_normalized_turn_handoff(turn, writer)?;
@@ -605,6 +617,7 @@ pub fn export_transcript<W: Write>(
             sanitize_value_in_place(
                 &mut value,
                 workspace_dir,
+                &rules,
                 &mut redactions_count,
                 &mut spilled_payloads_count,
             );
@@ -622,7 +635,7 @@ pub fn export_transcript<W: Write>(
         }
 
         if format == ExportFormat::HandoffMarkdown {
-            bytes_written += write_handoff_header(&session_id, workspace_dir, writer)?;
+            bytes_written += write_handoff_header(&session_id, workspace_dir, &rules, writer)?;
         }
 
         for turn in gen0_turns.iter().chain(transient_ring.iter()) {
@@ -632,7 +645,7 @@ pub fn export_transcript<W: Write>(
         }
     } else {
         if format == ExportFormat::HandoffMarkdown {
-            bytes_written += write_handoff_header(&session_id, workspace_dir, writer)?;
+            bytes_written += write_handoff_header(&session_id, workspace_dir, &rules, writer)?;
         }
 
         for line_res in reader.lines() {
@@ -647,6 +660,7 @@ pub fn export_transcript<W: Write>(
             sanitize_value_in_place(
                 &mut value,
                 workspace_dir,
+                &rules,
                 &mut redactions_count,
                 &mut spilled_payloads_count,
             );

@@ -1,4 +1,5 @@
-use crate::detox::sanitizer::scan_line_for_secrets;
+use crate::detox::rules::CustomRuleSet;
+use crate::detox::sanitizer::scan_line_for_secrets_with_rules;
 use crate::discharge::canary::{self, CanaryFinding, CanaryReport, CanaryStatus};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -99,12 +100,13 @@ fn push_line_secrets(
     source: &str,
     line_num: usize,
     text: &str,
+    rules: &CustomRuleSet,
     secret_leaks: &mut Vec<SecretLeakLocation>,
 ) {
     if secret_leaks.len() >= MAX_SECRET_LEAKS {
         return;
     }
-    for (secret_type, masked_preview) in scan_line_for_secrets(text) {
+    for (secret_type, masked_preview) in scan_line_for_secrets_with_rules(text, rules) {
         if secret_leaks.len() >= MAX_SECRET_LEAKS {
             break;
         }
@@ -120,6 +122,7 @@ fn push_line_secrets(
 fn scan_text_reader<R: BufRead>(
     reader: &mut R,
     source: &str,
+    rules: &CustomRuleSet,
     line_buf: &mut String,
     secret_leaks: &mut Vec<SecretLeakLocation>,
     max_lines: usize,
@@ -132,7 +135,7 @@ fn scan_text_reader<R: BufRead>(
             Ok(_) => {
                 line_num += 1;
                 let trimmed = line_buf.trim_end_matches(&['\r', '\n'][..]);
-                push_line_secrets(source, line_num, trimmed, secret_leaks);
+                push_line_secrets(source, line_num, trimmed, rules, secret_leaks);
             }
         }
     }
@@ -152,6 +155,7 @@ fn git_ref_resolves(workspace_dir: &Path, rev: &str) -> bool {
 fn stream_git_diff_command(
     workspace_dir: &Path,
     args: &[&str],
+    rules: &CustomRuleSet,
     line_buf: &mut String,
     secret_leaks: &mut Vec<SecretLeakLocation>,
     diff_lines_remaining: &mut usize,
@@ -204,7 +208,7 @@ fn stream_git_diff_command(
                 if let Some(added) = line.strip_prefix('+') {
                     let line_num = current_line.max(1);
                     current_line = line_num.saturating_add(1);
-                    push_line_secrets(&current_source, line_num, added, secret_leaks);
+                    push_line_secrets(&current_source, line_num, added, rules, secret_leaks);
                 }
             }
         }
@@ -226,6 +230,7 @@ fn should_skip_untracked_rel(rel: &str) -> bool {
 
 fn scan_untracked_files(
     workspace_dir: &Path,
+    rules: &CustomRuleSet,
     line_buf: &mut String,
     secret_leaks: &mut Vec<SecretLeakLocation>,
     files_scanned: &mut usize,
@@ -290,7 +295,14 @@ fn scan_untracked_files(
                 }
 
                 *files_scanned += 1;
-                scan_text_reader(&mut reader, rel, line_buf, secret_leaks, MAX_ARTIFACT_LINES);
+                scan_text_reader(
+                    &mut reader,
+                    rel,
+                    rules,
+                    line_buf,
+                    secret_leaks,
+                    MAX_ARTIFACT_LINES,
+                );
             }
         }
     }
@@ -327,6 +339,7 @@ pub fn evaluate_pre_commit_gate(
     mode: GateMode,
 ) -> Result<CanaryGateReport, crate::OooError> {
     let start = Instant::now();
+    let rules = CustomRuleSet::load_from_workspace(workspace_dir)?;
     let mut line_buf = String::with_capacity(512);
     let mut secret_leaks: Vec<SecretLeakLocation> = Vec::new();
     let mut files_scanned = 0usize;
@@ -336,6 +349,7 @@ pub fn evaluate_pre_commit_gate(
         stream_git_diff_command(
             workspace_dir,
             &["diff", "--cached", "-U0"],
+            &rules,
             &mut line_buf,
             &mut secret_leaks,
             &mut diff_lines_remaining,
@@ -363,6 +377,7 @@ pub fn evaluate_pre_push_gate(
     push_ranges: &[String],
 ) -> Result<CanaryGateReport, crate::OooError> {
     let start = Instant::now();
+    let rules = CustomRuleSet::load_from_workspace(workspace_dir)?;
     let agent_ooo_dir = workspace_dir.join(".agent-ooo");
 
     let has_capnp = agent_ooo_dir.join("checkpoint.capnp").exists();
@@ -403,6 +418,7 @@ pub fn evaluate_pre_push_gate(
                 scan_text_reader(
                     &mut reader,
                     rel,
+                    &rules,
                     &mut line_buf,
                     &mut secret_leaks,
                     MAX_ARTIFACT_LINES,
@@ -427,6 +443,7 @@ pub fn evaluate_pre_push_gate(
                     stream_git_diff_command(
                         workspace_dir,
                         &["diff", "-U0", trimmed],
+                        &rules,
                         &mut line_buf,
                         &mut secret_leaks,
                         &mut diff_lines_remaining,
@@ -436,6 +453,7 @@ pub fn evaluate_pre_push_gate(
                     stream_git_diff_command(
                         workspace_dir,
                         &["show", "--format=", "-U0", trimmed],
+                        &rules,
                         &mut line_buf,
                         &mut secret_leaks,
                         &mut diff_lines_remaining,
@@ -447,6 +465,7 @@ pub fn evaluate_pre_push_gate(
             stream_git_diff_command(
                 workspace_dir,
                 &["diff", "-U0", "@{u}..HEAD"],
+                &rules,
                 &mut line_buf,
                 &mut secret_leaks,
                 &mut diff_lines_remaining,
@@ -458,6 +477,7 @@ pub fn evaluate_pre_push_gate(
             stream_git_diff_command(
                 workspace_dir,
                 &["diff", "-U0", "HEAD"],
+                &rules,
                 &mut line_buf,
                 &mut secret_leaks,
                 &mut diff_lines_remaining,
@@ -467,6 +487,7 @@ pub fn evaluate_pre_push_gate(
             stream_git_diff_command(
                 workspace_dir,
                 &["diff", "-U0", "--cached"],
+                &rules,
                 &mut line_buf,
                 &mut secret_leaks,
                 &mut diff_lines_remaining,
@@ -476,6 +497,7 @@ pub fn evaluate_pre_push_gate(
 
         scan_untracked_files(
             workspace_dir,
+            &rules,
             &mut line_buf,
             &mut secret_leaks,
             &mut files_scanned,
@@ -747,5 +769,74 @@ mod tests {
         let report = evaluate_pre_commit_gate(dir.path(), GateMode::Block).unwrap();
         assert_eq!(report.outcome, GateOutcome::Pass);
         assert!(report.secret_leaks.is_empty());
+    }
+
+    #[test]
+    fn test_custom_rules_block_pre_commit_and_pre_push_gates() {
+        let dir = TempDir::new().unwrap();
+        init_git_repo(dir.path());
+        std::fs::write(dir.path().join(".gitignore"), ".agent-ooo/\n").unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn ok() {}\n").unwrap();
+        run_git(dir.path(), &["add", ".gitignore", "lib.rs"]);
+        run_git(dir.path(), &["commit", "-m", "base"]);
+        let base_sha = run_git(dir.path(), &["rev-parse", "HEAD"]);
+
+        let ooo_dir = dir.path().join(".agent-ooo");
+        std::fs::create_dir_all(&ooo_dir).unwrap();
+        std::fs::write(
+            ooo_dir.join("rules.toml"),
+            r#"
+version = 1
+
+[[rules]]
+name = "stripe_restricted_key"
+prefix = "rk_live_"
+
+[[rules]]
+name = "acme_internal_key"
+prefix = "acme_key_"
+"#,
+        )
+        .unwrap();
+
+        // 1. Pre-commit blocks staged custom secret
+        let custom_rk = concat!("rk_live_", "1234567890abcdef");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            format!("pub const RK: &str = \"{custom_rk}\";\n"),
+        )
+        .unwrap();
+        run_git(dir.path(), &["add", "lib.rs"]);
+
+        let pre_commit = evaluate_pre_commit_gate(dir.path(), GateMode::Block).unwrap();
+        assert_eq!(pre_commit.outcome, GateOutcome::Block);
+        assert_eq!(pre_commit.secret_leaks.len(), 1);
+        assert_eq!(
+            pre_commit.secret_leaks[0].secret_type,
+            "stripe_restricted_key"
+        );
+        assert_eq!(pre_commit.secret_leaks[0].masked_preview, "rk_live...cdef");
+
+        // 2. Commit it and verify pre-push blocks unpushed range + untracked custom secret
+        run_git(dir.path(), &["commit", "-m", "commit custom key"]);
+        let head_sha = run_git(dir.path(), &["rev-parse", "HEAD"]);
+        let custom_acme = concat!("acme_key_", "abcdefghijklmnop");
+        std::fs::write(
+            dir.path().join(".env.custom"),
+            format!("ACME={custom_acme}\n"),
+        )
+        .unwrap();
+
+        let range = format!("{base_sha}..{head_sha}");
+        let pre_push = evaluate_pre_push_gate(dir.path(), GateMode::Block, &[range]).unwrap();
+        assert_eq!(pre_push.outcome, GateOutcome::Block);
+        assert!(pre_push
+            .secret_leaks
+            .iter()
+            .any(|l| l.source == "lib.rs" && l.secret_type == "stripe_restricted_key"));
+        assert!(pre_push
+            .secret_leaks
+            .iter()
+            .any(|l| l.source == ".env.custom" && l.secret_type == "acme_internal_key"));
     }
 }

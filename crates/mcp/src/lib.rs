@@ -1,5 +1,5 @@
 use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, triage};
-use agent_ooo_core::detox::{exporter, pipeline as detox_pipeline, sanitizer};
+use agent_ooo_core::detox::{exporter, pipeline as detox_pipeline, rules, sanitizer};
 use agent_ooo_core::discharge::pipeline as discharge_pipeline;
 use agent_ooo_core::reset::{pipeline as reset_pipeline, serializer};
 use serde_json::{json, Value};
@@ -392,6 +392,12 @@ fn execute_checkin(args: &Value) -> anyhow::Result<Value> {
 }
 
 fn execute_detox(args: &Value) -> anyhow::Result<Value> {
+    let workspace_dir = match args.get("workspace_dir").and_then(|v| v.as_str()) {
+        Some(p) => PathBuf::from(p),
+        None => env::current_dir()?,
+    };
+    let custom_rules = rules::CustomRuleSet::load_from_workspace(&workspace_dir)?;
+
     let all_sessions = args
         .get("all_sessions")
         .and_then(|v| v.as_bool())
@@ -404,9 +410,11 @@ fn execute_detox(args: &Value) -> anyhow::Result<Value> {
         let mut total_occurrences = 0usize;
 
         for candidate in &candidates {
-            let report = sanitizer::scan_transcript_secrets(&candidate.path).map_err(|e| {
-                anyhow::anyhow!("Failed scanning {}: {e}", candidate.path.display())
-            })?;
+            let report =
+                sanitizer::scan_transcript_secrets_with_rules(&candidate.path, &custom_rules)
+                    .map_err(|e| {
+                        anyhow::anyhow!("Failed scanning {}: {e}", candidate.path.display())
+                    })?;
             if report.distinct_secrets > 0 {
                 sessions_with_secrets += 1;
                 total_occurrences += report.total_occurrences;
@@ -426,14 +434,10 @@ fn execute_detox(args: &Value) -> anyhow::Result<Value> {
     let raw_path = discovery::resolve_transcript_non_interactive(explicit_transcript)
         .map_err(|e| anyhow::anyhow!(e))?;
     let scan_target = discovery::resolve_scan_target(&raw_path);
-    let workspace_dir = match args.get("workspace_dir").and_then(|v| v.as_str()) {
-        Some(p) => PathBuf::from(p),
-        None => env::current_dir()?,
-    };
 
     let (_, receipt) = detox_pipeline::execute_detox(&scan_target, &workspace_dir)
         .map_err(|e| anyhow::anyhow!(e))?;
-    let secrets = sanitizer::scan_transcript_secrets(&raw_path)?;
+    let secrets = sanitizer::scan_transcript_secrets_with_rules(&raw_path, &custom_rules)?;
 
     Ok(json!({
         "receipt": receipt,
@@ -537,11 +541,12 @@ fn execute_spa(args: &Value) -> anyhow::Result<Value> {
         None => env::current_dir()?,
     };
 
+    let custom_rules = rules::CustomRuleSet::load_from_workspace(&workspace_dir)?;
     let metrics = parser::parse_transcript(&path)?;
     let triage_receipt = triage::calculate_triage(&path, metrics);
     let (mut arena, detox_receipt) =
         detox_pipeline::execute_detox(&path, &workspace_dir).map_err(|e| anyhow::anyhow!(e))?;
-    let secrets = sanitizer::scan_transcript_secrets(&path)?;
+    let secrets = sanitizer::scan_transcript_secrets_with_rules(&path, &custom_rules)?;
     let session_id = discovery::session_id_for(&path);
     let reset_receipt =
         reset_pipeline::execute_reset(&session_id, &workspace_dir, &mut arena, &detox_receipt)?;
@@ -956,5 +961,114 @@ mod tests {
                 "README.md must contain visible MCP Registry ownership tag"
             );
         }
+    }
+
+    #[test]
+    fn mcp_detox_spa_and_export_apply_workspace_custom_rules() {
+        let dir = TempDir::new().unwrap();
+        let ooo_dir = dir.path().join(".agent-ooo");
+        std::fs::create_dir_all(&ooo_dir).unwrap();
+        std::fs::write(
+            ooo_dir.join("rules.toml"),
+            r#"
+version = 1
+
+[[rules]]
+name = "stripe_restricted_key"
+prefix = "rk_live_"
+
+[[rules]]
+name = "slack_bot_token"
+prefix = "xoxb-"
+pattern = 'xoxb-[0-9A-Za-z-]{20,}'
+"#,
+        )
+        .unwrap();
+
+        let transcript = dir.path().join("custom_sess.jsonl");
+        let rk = concat!("rk_live_", "1234567890abcdef");
+        let slack = concat!("xoxb-", "1234567890-abcdefghij");
+        std::fs::write(
+            &transcript,
+            format!("{{\"source\":\"USER\",\"content\":\"rk={rk} slack={slack}\"}}\n"),
+        )
+        .unwrap();
+
+        // 1. MCP detox detects custom rules
+        let detox_req = json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": {
+                "name": "detox",
+                "arguments": {
+                    "transcript": transcript.to_string_lossy(),
+                    "workspace_dir": dir.path().to_string_lossy()
+                }
+            }
+        });
+        let detox_resp = handle_jsonrpc_message(&detox_req.to_string()).unwrap();
+        assert_eq!(detox_resp["result"]["isError"], false);
+        let detox_json: Value =
+            serde_json::from_str(detox_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(detox_json["receipt"]["redactions_count"], 2);
+        assert_eq!(detox_json["secrets"]["distinct_secrets"], 2);
+        let findings = detox_json["secrets"]["findings"].as_array().unwrap();
+        assert!(findings
+            .iter()
+            .any(|f| f["secret_type"] == "stripe_restricted_key"));
+        assert!(findings
+            .iter()
+            .any(|f| f["secret_type"] == "slack_bot_token"));
+
+        // 2. MCP export scrubs custom secrets
+        let export_req = json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "export",
+                "arguments": {
+                    "transcript": transcript.to_string_lossy(),
+                    "format": "normalized",
+                    "workspace_dir": dir.path().to_string_lossy()
+                }
+            }
+        });
+        let export_resp = handle_jsonrpc_message(&export_req.to_string()).unwrap();
+        assert_eq!(export_resp["result"]["isError"], false);
+        let export_json: Value = serde_json::from_str(
+            export_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(export_json["receipt"]["redactions_count"], 2);
+        let exported = export_json["exported"].as_str().unwrap();
+        assert!(!exported.contains(rk));
+        assert!(!exported.contains(slack));
+        assert!(exported.contains("[REDACTED_SECRET]"));
+
+        // 3. MCP spa propagates custom rules to detox + secrets report
+        let spa_req = json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "spa",
+                "arguments": {
+                    "transcript": transcript.to_string_lossy(),
+                    "workspace_dir": dir.path().to_string_lossy()
+                }
+            }
+        });
+        let spa_resp = handle_jsonrpc_message(&spa_req.to_string()).unwrap();
+        assert_eq!(spa_resp["result"]["isError"], false);
+        let spa_json: Value =
+            serde_json::from_str(spa_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(spa_json["detox"]["redactions_count"], 2);
+        assert_eq!(spa_json["secrets"]["distinct_secrets"], 2);
     }
 }

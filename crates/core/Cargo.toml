@@ -17,6 +17,7 @@ capnp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+toml.workspace = true
 blake3.workspace = true
 thiserror.workspace = true
 dialoguer = "0.12.0"

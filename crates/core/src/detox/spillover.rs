@@ -68,10 +68,23 @@ pub fn recall_spilled_payload(
     let mut buf = Vec::with_capacity(read_cap);
     file.take(read_cap as u64).read_to_end(&mut buf)?;
 
+    let workspace_dir = if base_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n == ".agent-ooo")
+        .unwrap_or(false)
+    {
+        base_dir.parent().unwrap_or(base_dir)
+    } else {
+        base_dir
+    };
+    let rules = crate::detox::rules::CustomRuleSet::load_from_workspace(workspace_dir)?;
+
     let bytes_read = buf.len();
     let has_more = clamped_offset + (bytes_read as u64) < total_bytes;
     let raw_content = String::from_utf8_lossy(&buf);
-    let (clean_content, _) = crate::detox::sanitizer::sanitize_content(&raw_content);
+    let (clean_content, _) =
+        crate::detox::sanitizer::sanitize_content_with_rules(&raw_content, &rules);
 
     Ok(RecallReceipt {
         handle: filename,

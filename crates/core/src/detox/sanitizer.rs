@@ -1,3 +1,4 @@
+use super::rules::CustomRuleSet;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,21 +152,84 @@ pub fn mask_secret_preview(matched: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum MatchSource<'a> {
+    Builtin,
+    Custom(&'a str),
+}
+
+fn next_secret_match<'a>(
+    text: &'a str,
+    pos: usize,
+    rules: &'a CustomRuleSet,
+) -> Option<(usize, usize, MatchSource<'a>)> {
+    if pos >= text.len() {
+        return None;
+    }
+
+    let builtin = SECRET_RE.find_at(text, pos);
+    let custom = if rules.is_empty() {
+        None
+    } else {
+        rules.find_next_match(text, pos)
+    };
+
+    match (builtin, custom) {
+        (Some(b), Some((cs, ce, name))) => {
+            if b.start() < cs || (b.start() == cs && b.end() >= ce) {
+                Some((b.start(), b.end(), MatchSource::Builtin))
+            } else {
+                Some((cs, ce, MatchSource::Custom(name)))
+            }
+        }
+        (Some(b), None) => Some((b.start(), b.end(), MatchSource::Builtin)),
+        (None, Some((cs, ce, name))) => Some((cs, ce, MatchSource::Custom(name))),
+        (None, None) => None,
+    }
+}
+
 /// Scans a single line for secret matches, returning `(secret_type, masked_preview)` pairs
 /// (capped at 16 matches per line) without retaining raw secret material.
 pub fn scan_line_for_secrets(line: &str) -> Vec<(String, String)> {
-    if !has_secret_candidate(line.as_bytes()) {
+    scan_line_for_secrets_with_rules(line, &CustomRuleSet::empty())
+}
+
+/// Scans a single line for built-in and custom secret matches, returning `(secret_type, masked_preview)`
+/// pairs (capped at 16 matches per line) without retaining raw secret material.
+pub fn scan_line_for_secrets_with_rules(
+    line: &str,
+    rules: &CustomRuleSet,
+) -> Vec<(String, String)> {
+    if !has_secret_candidate_with_rules(line.as_bytes(), rules) {
         return Vec::new();
     }
 
-    SECRET_RE
-        .find_iter(line)
-        .take(16)
-        .map(|mat| {
-            let raw = mat.as_str();
-            (classify_secret(raw), mask_secret_preview(raw))
-        })
-        .collect()
+    if rules.is_empty() {
+        return SECRET_RE
+            .find_iter(line)
+            .take(16)
+            .map(|mat| {
+                let raw = mat.as_str();
+                (classify_secret(raw), mask_secret_preview(raw))
+            })
+            .collect();
+    }
+
+    let mut hits = Vec::new();
+    let mut pos = 0usize;
+    while hits.len() < 16 {
+        let Some((start, end, source)) = next_secret_match(line, pos, rules) else {
+            break;
+        };
+        let raw = &line[start..end];
+        let secret_type = match source {
+            MatchSource::Builtin => classify_secret(raw),
+            MatchSource::Custom(name) => name.to_string(),
+        };
+        hits.push((secret_type, mask_secret_preview(raw)));
+        pos = end.max(pos + 1);
+    }
+    hits
 }
 
 /// Fast byte-slice pre-check for ANSI CSI/OSC escape sequences (`0x1B`).
@@ -209,64 +273,138 @@ pub fn has_secret_candidate(bytes: &[u8]) -> bool {
     false
 }
 
+/// Fast byte-slice pre-check for built-in `SECRET_RE` or any active custom secret rule.
+#[inline]
+pub fn has_secret_candidate_with_rules(bytes: &[u8], rules: &CustomRuleSet) -> bool {
+    if rules.is_empty() {
+        return has_secret_candidate(bytes);
+    }
+    has_secret_candidate(bytes) || rules.has_candidate(bytes)
+}
+
 /// Returns true when raw JSON bytes contain a `\u` escape that could decode into a secret prefix.
 #[inline]
 pub(crate) fn contains_json_unicode_escape(bytes: &[u8]) -> bool {
     bytes.windows(2).any(|w| w == b"\\u")
 }
 
-fn scan_str_into(
-    text: &str,
+fn record_secret_finding(
+    raw: &str,
+    secret_type: String,
+    token: &str,
     line_num: usize,
     index_by_hash: &mut HashMap<blake3::Hash, usize>,
     findings: &mut Vec<SecretFinding>,
     total_occurrences: &mut usize,
 ) {
-    if !has_secret_candidate(text.as_bytes()) {
+    // Hash normalized token so raw secret material is never retained in memory.
+    let hash = blake3::hash(token.as_bytes());
+    *total_occurrences += 1;
+
+    if let Some(&idx) = index_by_hash.get(&hash) {
+        findings[idx].occurrences += 1;
+        findings[idx].last_line = line_num;
+    } else {
+        let idx = findings.len();
+        index_by_hash.insert(hash, idx);
+        findings.push(SecretFinding {
+            secret_type,
+            masked_preview: mask_secret_preview(raw),
+            occurrences: 1,
+            first_line: line_num,
+            last_line: line_num,
+        });
+    }
+}
+
+fn scan_str_into(
+    text: &str,
+    line_num: usize,
+    rules: &CustomRuleSet,
+    index_by_hash: &mut HashMap<blake3::Hash, usize>,
+    findings: &mut Vec<SecretFinding>,
+    total_occurrences: &mut usize,
+) {
+    if !has_secret_candidate_with_rules(text.as_bytes(), rules) {
         return;
     }
 
-    for mat in SECRET_RE.find_iter(text) {
-        let raw = mat.as_str();
-        let token = normalize_secret_token(raw);
-        // Hash normalized token so raw secret material is never retained in memory.
-        let hash = blake3::hash(token.as_bytes());
-        *total_occurrences += 1;
-
-        if let Some(&idx) = index_by_hash.get(&hash) {
-            findings[idx].occurrences += 1;
-            findings[idx].last_line = line_num;
-        } else {
-            let idx = findings.len();
-            index_by_hash.insert(hash, idx);
-            findings.push(SecretFinding {
-                secret_type: classify_secret(raw),
-                masked_preview: mask_secret_preview(raw),
-                occurrences: 1,
-                first_line: line_num,
-                last_line: line_num,
-            });
+    if rules.is_empty() {
+        for mat in SECRET_RE.find_iter(text) {
+            let raw = mat.as_str();
+            let token = normalize_secret_token(raw);
+            record_secret_finding(
+                raw,
+                classify_secret(raw),
+                token,
+                line_num,
+                index_by_hash,
+                findings,
+                total_occurrences,
+            );
         }
+        return;
+    }
+
+    let mut pos = 0usize;
+    while let Some((start, end, source)) = next_secret_match(text, pos, rules) {
+        let raw = &text[start..end];
+        let (secret_type, token) = match source {
+            MatchSource::Builtin => (classify_secret(raw), normalize_secret_token(raw)),
+            MatchSource::Custom(name) => (name.to_string(), raw),
+        };
+        record_secret_finding(
+            raw,
+            secret_type,
+            token,
+            line_num,
+            index_by_hash,
+            findings,
+            total_occurrences,
+        );
+        pos = end.max(pos + 1);
     }
 }
 
 fn scan_json_value(
     value: &Value,
     line_num: usize,
+    rules: &CustomRuleSet,
     index_by_hash: &mut HashMap<blake3::Hash, usize>,
     findings: &mut Vec<SecretFinding>,
     total_occurrences: &mut usize,
 ) {
     match value {
-        Value::String(s) => scan_str_into(s, line_num, index_by_hash, findings, total_occurrences),
+        Value::String(s) => scan_str_into(
+            s,
+            line_num,
+            rules,
+            index_by_hash,
+            findings,
+            total_occurrences,
+        ),
         Value::Array(items) => {
             for item in items {
-                scan_json_value(item, line_num, index_by_hash, findings, total_occurrences);
+                scan_json_value(
+                    item,
+                    line_num,
+                    rules,
+                    index_by_hash,
+                    findings,
+                    total_occurrences,
+                );
             }
         }
         Value::Object(map) => {
             for val in map.values() {
-                scan_json_value(val, line_num, index_by_hash, findings, total_occurrences);
+                scan_json_value(
+                    val,
+                    line_num,
+                    rules,
+                    index_by_hash,
+                    findings,
+                    total_occurrences,
+                );
             }
         }
         _ => {}
@@ -276,6 +414,15 @@ fn scan_json_value(
 /// Streams a transcript file in constant memory and returns deduplicated, masked secret findings.
 /// Automatically prefers a sibling `transcript_full.jsonl` when `path` is `transcript.jsonl`.
 pub fn scan_transcript_secrets(path: &Path) -> crate::Result<TranscriptScanReport> {
+    scan_transcript_secrets_with_rules(path, &CustomRuleSet::empty())
+}
+
+/// Streams a transcript file in constant memory using built-in and custom rules,
+/// returning deduplicated, masked secret findings.
+pub fn scan_transcript_secrets_with_rules(
+    path: &Path,
+    rules: &CustomRuleSet,
+) -> crate::Result<TranscriptScanReport> {
     let target_path = crate::checkin::discovery::resolve_scan_target(path);
     let session_id = crate::checkin::discovery::session_id_for(&target_path);
 
@@ -303,7 +450,9 @@ pub fn scan_transcript_secrets(path: &Path) -> crate::Result<TranscriptScanRepor
         lines_scanned += 1;
 
         let line_bytes = line.as_bytes();
-        if !has_secret_candidate(line_bytes) && !contains_json_unicode_escape(line_bytes) {
+        if !has_secret_candidate_with_rules(line_bytes, rules)
+            && !contains_json_unicode_escape(line_bytes)
+        {
             continue;
         }
 
@@ -311,6 +460,7 @@ pub fn scan_transcript_secrets(path: &Path) -> crate::Result<TranscriptScanRepor
             scan_json_value(
                 &value,
                 line_num,
+                rules,
                 &mut index_by_hash,
                 &mut findings,
                 &mut total_occurrences,
@@ -320,6 +470,7 @@ pub fn scan_transcript_secrets(path: &Path) -> crate::Result<TranscriptScanRepor
             scan_str_into(
                 trimmed,
                 line_num,
+                rules,
                 &mut index_by_hash,
                 &mut findings,
                 &mut total_occurrences,
@@ -337,29 +488,71 @@ pub fn scan_transcript_secrets(path: &Path) -> crate::Result<TranscriptScanRepor
     })
 }
 
-fn mask_secrets_cow(content: &str) -> (std::borrow::Cow<'_, str>, usize) {
-    if !has_secret_candidate(content.as_bytes()) {
+fn mask_secrets_cow_with_rules<'a>(
+    content: &'a str,
+    rules: &CustomRuleSet,
+) -> (std::borrow::Cow<'a, str>, usize) {
+    if !has_secret_candidate_with_rules(content.as_bytes(), rules) {
         return (std::borrow::Cow::Borrowed(content), 0);
     }
 
-    let mut redactions = 0;
-    let masked = SECRET_RE.replace_all(content, |_: &regex::Captures| {
+    if rules.is_empty() {
+        let mut redactions = 0;
+        let masked = SECRET_RE.replace_all(content, |_: &regex::Captures| {
+            redactions += 1;
+            "[REDACTED_SECRET]"
+        });
+        return (masked, redactions);
+    }
+
+    let Some((mut start, mut end, _)) = next_secret_match(content, 0, rules) else {
+        return (std::borrow::Cow::Borrowed(content), 0);
+    };
+
+    let mut out = String::with_capacity(content.len());
+    let mut last_copied = 0usize;
+    let mut redactions = 0usize;
+
+    loop {
+        out.push_str(&content[last_copied..start]);
+        out.push_str("[REDACTED_SECRET]");
         redactions += 1;
-        "[REDACTED_SECRET]"
-    });
-    (masked, redactions)
+        last_copied = end;
+
+        let next_pos = end.max(start + 1);
+        match next_secret_match(content, next_pos, rules) {
+            Some((s, e, _)) => {
+                start = s;
+                end = e;
+            }
+            None => break,
+        }
+    }
+
+    out.push_str(&content[last_copied..]);
+    (std::borrow::Cow::Owned(out), redactions)
 }
 
 /// Masks detected secrets in `content` without stripping ANSI escape sequences.
 pub fn redact_secrets_only(content: &str) -> (String, usize) {
-    let (masked, redactions) = mask_secrets_cow(content);
+    redact_secrets_only_with_rules(content, &CustomRuleSet::empty())
+}
+
+/// Masks built-in and custom secrets in `content` without stripping ANSI escape sequences.
+pub fn redact_secrets_only_with_rules(content: &str, rules: &CustomRuleSet) -> (String, usize) {
+    let (masked, redactions) = mask_secrets_cow_with_rules(content, rules);
     (masked.into_owned(), redactions)
 }
 
 /// Sanitizes a string by stripping ANSI escape codes and masking detected secrets.
 pub fn sanitize_content(content: &str) -> (String, usize) {
+    sanitize_content_with_rules(content, &CustomRuleSet::empty())
+}
+
+/// Sanitizes a string by stripping ANSI escape codes and masking built-in and custom secrets.
+pub fn sanitize_content_with_rules(content: &str, rules: &CustomRuleSet) -> (String, usize) {
     let check_ansi = has_ansi_candidate(content.as_bytes());
-    let (masked, redactions) = mask_secrets_cow(content);
+    let (masked, redactions) = mask_secrets_cow_with_rules(content, rules);
 
     if !check_ansi {
         return (masked.into_owned(), redactions);
@@ -489,5 +682,91 @@ mod tests {
         let repeated = std::iter::repeat_n(aws, 20).collect::<Vec<_>>().join(" ");
         let capped = scan_line_for_secrets(&repeated);
         assert_eq!(capped.len(), 16);
+    }
+
+    #[test]
+    fn test_custom_rules_sanitize_scan_overlap_and_unicode_escape() {
+        use std::io::Write;
+        let dir = tempfile::TempDir::new().unwrap();
+        let ooo_dir = dir.path().join(".agent-ooo");
+        std::fs::create_dir_all(&ooo_dir).unwrap();
+        std::fs::write(
+            ooo_dir.join("rules.toml"),
+            r#"
+version = 1
+
+[[rules]]
+name = "stripe_restricted_key"
+prefix = "rk_live_"
+
+[[rules]]
+name = "acme_internal_key"
+prefix = "acme_key_"
+
+[[rules]]
+name = "slack_bot_token"
+prefix = "xoxb-"
+pattern = 'xoxb-[0-9A-Za-z-]{20,}'
+
+[[rules]]
+name = "unprefixed_vault_token"
+pattern = 'VAULT_TOKEN_[A-Z0-9]{12}'
+
+[[rules]]
+name = "disabled_secret"
+prefix = "dis_key_"
+enabled = false
+
+[[rules]]
+name = "extended_anthropic"
+prefix = "sk-ant-"
+pattern = 'sk-ant-[A-Za-z0-9_\-]{20,}:EXT'
+"#,
+        )
+        .unwrap();
+
+        let rules = CustomRuleSet::load_from_workspace(dir.path()).unwrap();
+
+        // Prose and disabled rules are untouched
+        let prose =
+            "Use rk_live_ prefixes carefully. Ignore dis_key_1234567890abcdef and acme_key_short.";
+        assert_eq!(
+            sanitize_content_with_rules(prose, &rules),
+            (prose.to_string(), 0)
+        );
+        assert!(scan_line_for_secrets_with_rules(prose, &rules).is_empty());
+
+        // Custom rules + overlapping built-in rules resolve deterministically without double counting
+        let mixed = "s=rk_live_1234567890abcdef internal=acme_key_1234567890ab slack=xoxb-1234567890-abcdefghij v=VAULT_TOKEN_ABCD1234EFGH auth=Bearer rk_live_1234567890abcdef ant=sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWx:EXT";
+        let (redacted, count) = redact_secrets_only_with_rules(mixed, &rules);
+        assert_eq!(count, 6);
+        assert!(!redacted.contains("rk_live_"));
+        assert!(!redacted.contains("acme_key_"));
+        assert!(!redacted.contains("xoxb-"));
+        assert!(!redacted.contains("VAULT_TOKEN_"));
+        assert!(!redacted.contains(":EXT"));
+
+        let hits = scan_line_for_secrets_with_rules(mixed, &rules);
+        assert_eq!(hits.len(), 6);
+        assert_eq!(hits[0].0, "stripe_restricted_key");
+        assert_eq!(hits[1].0, "acme_internal_key");
+        assert_eq!(hits[2].0, "slack_bot_token");
+        assert_eq!(hits[3].0, "unprefixed_vault_token");
+        assert_eq!(hits[4].0, "bearer_token");
+        assert_eq!(hits[5].0, "extended_anthropic");
+
+        // JSON unicode-escaped custom secret (\u0072 -> 'r') in transcript scan
+        let transcript = dir.path().join("transcript.jsonl");
+        let mut f = File::create(&transcript).unwrap();
+        writeln!(
+            f,
+            r#"{{"source":"MODEL","content":"escaped=\u0072k_live_1234567890abcdef"}}"#
+        )
+        .unwrap();
+        let report = scan_transcript_secrets_with_rules(&transcript, &rules).unwrap();
+        assert_eq!(report.total_occurrences, 1);
+        assert_eq!(report.distinct_secrets, 1);
+        assert_eq!(report.findings[0].secret_type, "stripe_restricted_key");
+        assert_eq!(report.findings[0].masked_preview, "rk_live...cdef");
     }
 }

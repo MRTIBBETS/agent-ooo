@@ -78,9 +78,26 @@ You can also book individual treatments (`checkin`, `detox`, `reset`, `discharge
 ### The 4-step treatment
 
 1. **Checkin (Intake, guest vitals & triage):** Admits the session to the spa, parses the transcript in a constant-memory stream (ignoring sidechain sub-queries), extracts guest vitals (agent harness, model ID, tool cadence and error rate, top tools, thinking ratio, and token pace), detects identical tool-and-argument loop locks, and assigns a 4-tier wellness condition (`Elite`, `Fit`, `Fair`, `Fatigued`) alongside a multi-factor "Rot Index." Pass `--card` to output a compact, color-coded ANSI terminal vitals card summarizing condition, rot index, top tools, API spend, and leaked secret counts, pass `--doctor` to audit transcript parsing coverage across all 7 harnesses for schema drift, unrecognized tool keys, or missing token/model telemetry, pass `--all` (`-a`) for a machine-wide fleet vitals and token FinOps rollup across all 7 harnesses, or pass `--json` for machine-readable JSON output.
-2. **Detox (Deep-tissue cleanse & credential hygiene):** Uses a fast-path byte-slice pre-filter in `sanitizer.rs` before regex or JSON DOM parsing to strip terminal ANSI escape codes and detect or mask leaked secrets (Anthropic, OpenAI, Google, GitHub, AWS, Bearer tokens, PEM private keys, and JWTs including decoded `role` claims such as `service_role`), pins Generation 0 system directives and durable user anchors, and spills payloads over 512 KB into `blake3` content-addressed cold storage while recording CAS recall handles. Pass `--all` (`-a`) to run a machine-wide credential posture audit across all discovered agent sessions, pass `--redact-in-place` (optionally with `--backup` for a `blake3`-verified `.bak` copy) to atomically scrub leaked credentials from source transcripts (including sibling `transcript_full.jsonl` files) while preserving line endings and clean turns byte-for-byte, or pass `--json` for machine-readable JSON output across single-session, fleet (`--all --json`), and in-place (`--redact-in-place --json`) modes.
+2. **Detox (Deep-tissue cleanse & credential hygiene):** Uses a fast-path byte-slice pre-filter in `sanitizer.rs` before regex or JSON DOM parsing to strip terminal ANSI escape codes and detect or mask leaked secrets (Anthropic, OpenAI, Google, GitHub, AWS, Bearer tokens, PEM private keys, JWTs including decoded `role` claims such as `service_role`, and optional workspace-defined custom rules from `.agent-ooo/rules.toml`), pins Generation 0 system directives and durable user anchors, and spills payloads over 512 KB into `blake3` content-addressed cold storage while recording CAS recall handles. Pass `--all` (`-a`) to run a machine-wide credential posture audit across all discovered agent sessions, pass `--redact-in-place` (optionally with `--backup` for a `blake3`-verified `.bak` copy) to atomically scrub leaked credentials from source transcripts (including sibling `transcript_full.jsonl` files) while preserving line endings and clean turns byte-for-byte, or pass `--json` for machine-readable JSON output across single-session, fleet (`--all --json`), and in-place (`--redact-in-place --json`) modes.
 3. **Reset (Structural alignment & state compaction):** Correlates tool calls and outcomes across turns (`EventStream`), severs recursive intent-hash error loops within a 6-event sliding window, extracts durable user directives (`NegativeConstraint`) across the full session, captures `validIf`-bound host git registers, and locks both session metadata and the refreshed `gen0Arena` + `transientArena` conversation turns into a zero-copy Cap'n Proto checkpoint (`checkpoint.capnp`) alongside a portable JSON copy.
 4. **Discharge (Exit exam, cold-storage recall & spa report):** Runs the 5-check zero-LLM canary suite (`checkpoint_structural_integrity`, `unresolved_tool_failure`, `unverified_late_edit`, `stub_or_conflict_injection` via streaming `git diff -U0 HEAD`, and `environment_register_freshness` for git HEAD drift), evaluates exit wellness (`Elite`, `Fit`, `Fair`, `Fatigued`), supports bounded cold-storage payload retrieval (`ooo discharge --recall <blake3>`), and issues `.agent-ooo/spa_report.md` and `spa_report.json`.
+
+### Custom secret pattern rules (`.agent-ooo/rules.toml`)
+
+Define workspace-specific secret prefixes or regex patterns in `.agent-ooo/rules.toml` (up to 64 KB file size, 64 rules, 8 prefixes per rule, and 512-byte regex patterns compiled with a 256 KB DFA/size cap). Custom rules apply automatically across `ooo detox`, `ooo spa`, `ooo reset`, `ooo export`, `ooo checkin --card`, `ooo hook check`, and the `agent-ooo-mcp` server:
+
+```toml
+version = 1
+
+[[rules]]
+name = "stripe_restricted_key"
+prefix = "rk_live_"
+
+[[rules]]
+name = "slack_bot_token"
+prefix = "xoxb-"
+pattern = 'xoxb-[0-9A-Za-z-]{20,}'
+```
 
 ### Take-home robes (`ooo export`)
 
@@ -185,6 +202,7 @@ Running a treatment leaves your source transcripts untouched (unless `ooo detox 
 
 ```text
 .agent-ooo/
+├── rules.toml         # Optional custom secret pattern rules (user-authored)
 ├── checkpoint.capnp   # Packed Cap'n Proto binary checkpoint
 ├── checkpoint.json    # Portable JSON companion checkpoint
 ├── spa_report.md      # Clinical verification & detox summary for humans

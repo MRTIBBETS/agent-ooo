@@ -63,7 +63,7 @@ Run `ooo detox` (or MCP `detox`) when:
 * Scrubbing leaked credentials directly out of historical transcript files with `ooo detox --redact-in-place --backup`.
 
 What it executes:
-* **Secret sanitization:** Masks Anthropic, OpenAI, Google (`AIza`, `AQ.`), GitHub, AWS, JWT (including decoded `role` claims), Bearer, and PEM keys. Credentials are masked as `prefix...suffix` and deduplicated with Blake3 digests so raw secrets are never echoed into context.
+* **Secret sanitization:** Masks Anthropic, OpenAI, Google (`AIza`, `AQ.`), GitHub, AWS, JWT (including decoded `role` claims), Bearer, PEM keys, and optional workspace-defined custom rules in `.agent-ooo/rules.toml` (prefix-only or bounded regex rules, max 64 rules / 64 KB). Credentials are masked as `prefix...suffix` and deduplicated with Blake3 digests so raw secrets are never echoed into context.
 * **Syntactic cleanse:** Strips ANSI escape sequences and normalizes whitespace in constant memory.
 * **CAS spillover:** Offloads payloads over 512 KB into `.agent-ooo/spillover/<blake3>.bin` and records recall handles in `LossManifest`.
 * **Machine-wide audit:** Scans every discovered session on the host across all 7 supported agent harnesses when `--all` is supplied.

@@ -208,7 +208,14 @@ pub fn run() -> anyhow::Result<()> {
                 if *json {
                     println!("{}", serde_json::to_string_pretty(&receipt)?);
                 } else if *card {
-                    let scan = agent_ooo_core::detox::sanitizer::scan_transcript_secrets(&path)?;
+                    let current_dir = env::current_dir()?;
+                    let rules = agent_ooo_core::detox::rules::CustomRuleSet::load_from_workspace(
+                        &current_dir,
+                    )?;
+                    let scan =
+                        agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(
+                            &path, &rules,
+                        )?;
                     println!("{}", card::render_vitals_card(&receipt, &scan));
                 } else {
                     println!("Session ID: {}", receipt.session_id);
@@ -248,6 +255,9 @@ pub fn run() -> anyhow::Result<()> {
             json,
         }) => {
             validate_detox_flags(*redact_in_place, *backup, *all, transcript.is_some())?;
+            let current_dir = env::current_dir()?;
+            let rules =
+                agent_ooo_core::detox::rules::CustomRuleSet::load_from_workspace(&current_dir)?;
             if !*json {
                 println!(
                     "{} Syntactic cleanse initiated...",
@@ -255,7 +265,14 @@ pub fn run() -> anyhow::Result<()> {
                 );
             }
             if *redact_in_place {
-                handle_detox_in_place(transcript.as_deref(), cli.latest, *all, *backup, *json)?;
+                handle_detox_in_place(
+                    transcript.as_deref(),
+                    cli.latest,
+                    *all,
+                    *backup,
+                    *json,
+                    &rules,
+                )?;
                 return Ok(());
             }
             if *all {
@@ -266,8 +283,10 @@ pub fn run() -> anyhow::Result<()> {
 
                 let mut skipped_sessions = 0usize;
                 for candidate in &candidates {
-                    match agent_ooo_core::detox::sanitizer::scan_transcript_secrets(&candidate.path)
-                    {
+                    match agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(
+                        &candidate.path,
+                        &rules,
+                    ) {
                         Ok(report) => {
                             if report.distinct_secrets > 0 {
                                 sessions_with_secrets += 1;
@@ -346,10 +365,11 @@ pub fn run() -> anyhow::Result<()> {
                 cli.latest || *json,
             )
             .map_err(|e| anyhow::anyhow!(e))?;
-            let current_dir = env::current_dir()?;
             let (_, receipt) = detox_pipeline::execute_detox(&path, &current_dir)
                 .map_err(|e| anyhow::anyhow!(e))?;
-            let scan = agent_ooo_core::detox::sanitizer::scan_transcript_secrets(&path)?;
+            let scan = agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(
+                &path, &rules,
+            )?;
             if *json {
                 let report = DetoxJsonReport {
                     session_id: discovery::session_id_for(&path),
@@ -1113,6 +1133,7 @@ fn handle_detox_in_place(
     all: bool,
     backup: bool,
     json: bool,
+    rules: &agent_ooo_core::detox::rules::CustomRuleSet,
 ) -> anyhow::Result<()> {
     let mut seen = std::collections::HashSet::new();
     let mut targets = Vec::new();
@@ -1145,7 +1166,9 @@ fn handle_detox_in_place(
     let mut errors = Vec::new();
 
     for target in &targets {
-        match agent_ooo_core::detox::scrub::redact_transcript_in_place(target, backup) {
+        match agent_ooo_core::detox::scrub::redact_transcript_in_place_with_rules(
+            target, backup, rules,
+        ) {
             Ok(receipt) => {
                 targets_scanned += 1;
                 if receipt.modified {
@@ -2476,5 +2499,63 @@ mod tests {
             "CHANGELOG.md should contain release section `{}`",
             expected_heading
         );
+    }
+
+    #[test]
+    fn test_cli_custom_rules_in_place_detox_and_vitals_card() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let ooo_dir = dir.path().join(".agent-ooo");
+        std::fs::create_dir_all(&ooo_dir).unwrap();
+        std::fs::write(
+            ooo_dir.join("rules.toml"),
+            r#"
+version = 1
+
+[[rules]]
+name = "stripe_restricted_key"
+prefix = "rk_live_"
+
+[[rules]]
+name = "slack_bot_token"
+prefix = "xoxb-"
+pattern = 'xoxb-[0-9A-Za-z-]{20,}'
+"#,
+        )
+        .unwrap();
+
+        let transcript = dir.path().join("session.jsonl");
+        let rk = concat!("rk_live_", "1234567890abcdef");
+        let slack = concat!("xoxb-", "1234567890-abcdefghij");
+        std::fs::write(
+            &transcript,
+            format!("{{\"source\":\"USER\",\"content\":\"keys: {rk} and {slack}\"}}\n"),
+        )
+        .unwrap();
+
+        let rules = agent_ooo_core::detox::rules::CustomRuleSet::load_from_workspace(dir.path())
+            .expect("load custom rules");
+
+        // 1. Checkin --card helper path sees custom secrets
+        let metrics = parser::parse_transcript(&transcript).expect("parse transcript");
+        let receipt = triage::calculate_triage(&transcript, metrics);
+        let pre_scan = agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(
+            &transcript,
+            &rules,
+        )
+        .expect("scan transcript with custom rules");
+        assert_eq!(pre_scan.distinct_secrets, 2);
+        let rendered_card = card::render_vitals_card(&receipt, &pre_scan);
+        assert!(rendered_card.contains("2 distinct"));
+
+        // 2. handle_detox_in_place scrubs custom secrets with backup verification
+        let transcript_str = transcript.to_string_lossy().to_string();
+        handle_detox_in_place(Some(&transcript_str), true, false, true, true, &rules)
+            .expect("in-place redaction with custom rules");
+
+        let scrubbed = std::fs::read_to_string(&transcript).expect("read scrubbed transcript");
+        assert!(!scrubbed.contains(rk));
+        assert!(!scrubbed.contains(slack));
+        assert!(scrubbed.contains("[REDACTED_SECRET]"));
+        assert!(dir.path().join("session.jsonl.bak").is_file());
     }
 }

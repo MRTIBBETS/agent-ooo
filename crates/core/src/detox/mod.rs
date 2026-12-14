@@ -3,6 +3,7 @@
 pub mod arena;
 pub mod exporter;
 pub mod pipeline;
+pub mod rules;
 pub mod sanitizer;
 pub mod scrub;
 pub mod spillover;

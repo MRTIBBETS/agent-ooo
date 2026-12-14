@@ -1,4 +1,7 @@
-use super::sanitizer::{contains_json_unicode_escape, has_secret_candidate, redact_secrets_only};
+use super::rules::CustomRuleSet;
+use super::sanitizer::{
+    contains_json_unicode_escape, has_secret_candidate_with_rules, redact_secrets_only_with_rules,
+};
 use crate::OooError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -56,11 +59,11 @@ fn is_structural_key(key: &str) -> bool {
     )
 }
 
-fn redact_json_value(value: &mut Value, redactions: &mut usize) {
+fn redact_json_value(value: &mut Value, rules: &CustomRuleSet, redactions: &mut usize) {
     match value {
         Value::String(s) => {
-            if has_secret_candidate(s.as_bytes()) {
-                let (clean, count) = redact_secrets_only(s);
+            if has_secret_candidate_with_rules(s.as_bytes(), rules) {
+                let (clean, count) = redact_secrets_only_with_rules(s, rules);
                 if count > 0 {
                     *s = clean;
                     *redactions += count;
@@ -69,7 +72,7 @@ fn redact_json_value(value: &mut Value, redactions: &mut usize) {
         }
         Value::Array(items) => {
             for item in items {
-                redact_json_value(item, redactions);
+                redact_json_value(item, rules, redactions);
             }
         }
         Value::Object(map) => {
@@ -77,7 +80,7 @@ fn redact_json_value(value: &mut Value, redactions: &mut usize) {
                 if is_structural_key(key) {
                     continue;
                 }
-                redact_json_value(val, redactions);
+                redact_json_value(val, rules, redactions);
             }
         }
         _ => {}
@@ -195,6 +198,16 @@ pub fn redact_transcript_in_place(
     path: &Path,
     create_backup: bool,
 ) -> crate::Result<InPlaceRedactionReceipt> {
+    redact_transcript_in_place_with_rules(path, create_backup, &CustomRuleSet::empty())
+}
+
+/// Safely scrubs built-in and custom leaked secrets from `path` in place using
+/// constant-memory streaming, optional `.bak` verification, and atomic temp-file replacement.
+pub fn redact_transcript_in_place_with_rules(
+    path: &Path,
+    create_backup: bool,
+    rules: &CustomRuleSet,
+) -> crate::Result<InPlaceRedactionReceipt> {
     let meta = std::fs::symlink_metadata(path)?;
     if !meta.is_file() {
         return Err(OooError::General(format!(
@@ -242,7 +255,9 @@ pub fn redact_transcript_in_place(
             lines_scanned += 1;
 
             let line_bytes = line.as_bytes();
-            if !has_secret_candidate(line_bytes) && !contains_json_unicode_escape(line_bytes) {
+            if !has_secret_candidate_with_rules(line_bytes, rules)
+                && !contains_json_unicode_escape(line_bytes)
+            {
                 write_tracked(&mut writer, &mut final_hasher, &mut bytes_after, line_bytes)?;
                 continue;
             }
@@ -250,7 +265,7 @@ pub fn redact_transcript_in_place(
             let (body, eol) = split_line_ending(&line);
             if let Ok(mut val) = serde_json::from_str::<Value>(body) {
                 let mut line_redactions = 0usize;
-                redact_json_value(&mut val, &mut line_redactions);
+                redact_json_value(&mut val, rules, &mut line_redactions);
                 if line_redactions > 0 {
                     let serialized = serde_json::to_vec(&val)?;
                     write_tracked(
@@ -271,7 +286,7 @@ pub fn redact_transcript_in_place(
                     write_tracked(&mut writer, &mut final_hasher, &mut bytes_after, line_bytes)?;
                 }
             } else {
-                let (clean, line_redactions) = redact_secrets_only(body);
+                let (clean, line_redactions) = redact_secrets_only_with_rules(body, rules);
                 if line_redactions > 0 {
                     write_tracked(
                         &mut writer,
@@ -535,5 +550,58 @@ mod tests {
 
         std::fs::write(&standalone, "{}\n").unwrap();
         assert_eq!(resolve_in_place_targets(&standalone), vec![standalone]);
+    }
+
+    #[test]
+    fn test_in_place_redaction_with_custom_rules_and_unicode_escape() {
+        let dir = TempDir::new().unwrap();
+        let ooo_dir = dir.path().join(".agent-ooo");
+        std::fs::create_dir_all(&ooo_dir).unwrap();
+        std::fs::write(
+            ooo_dir.join("rules.toml"),
+            r#"
+version = 1
+
+[[rules]]
+name = "stripe_restricted_key"
+prefix = "rk_live_"
+
+[[rules]]
+name = "slack_bot_token"
+prefix = "xoxb-"
+pattern = 'xoxb-[0-9A-Za-z-]{20,}'
+"#,
+        )
+        .unwrap();
+
+        let rules = CustomRuleSet::load_from_workspace(dir.path()).unwrap();
+        let file_path = dir.path().join("custom_scrub.jsonl");
+        let clean_line = "{\"source\":\"USER\",\"content\":\"clean rk_live_ prose\"}\n";
+        let escaped_line =
+            "{\"source\":\"MODEL\",\"content\":\"escaped=\\u0072k_live_1234567890abcdef\"}\n";
+        let slack_line = "raw slack=xoxb-1234567890-abcdefghij\n";
+        std::fs::write(
+            &file_path,
+            format!("{clean_line}{escaped_line}{slack_line}"),
+        )
+        .unwrap();
+
+        let receipt = redact_transcript_in_place_with_rules(&file_path, true, &rules).unwrap();
+        assert!(receipt.modified);
+        assert!(receipt.backup_verified);
+        assert_eq!(receipt.lines_scanned, 3);
+        assert_eq!(receipt.lines_modified, 2);
+        assert_eq!(receipt.redactions_count, 2);
+
+        let scrubbed = std::fs::read_to_string(&file_path).unwrap();
+        assert!(scrubbed.starts_with(clean_line));
+        assert!(!scrubbed.contains("rk_live_1234567890abcdef"));
+        assert!(!scrubbed.contains("xoxb-1234567890-abcdefghij"));
+        assert!(scrubbed.contains("raw slack=[REDACTED_SECRET]"));
+
+        let post_scan =
+            crate::detox::sanitizer::scan_transcript_secrets_with_rules(&file_path, &rules)
+                .unwrap();
+        assert_eq!(post_scan.total_occurrences, 0);
     }
 }

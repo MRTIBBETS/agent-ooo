@@ -1,34 +1,33 @@
 # Agent OOO Operational Status
 
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-14
 **Latest release:** `v0.4.0` (shipped 2026-12-09; Phase C `100%` complete)
-**Active sprint:** `v0.5.0` Phase D Ecosystem Integrations, Custom Rules & Publish Automation (`D1` complete; Next up: Cycle 14 `D2`)
-**Overall health:** Green (`99/99` tests passing in debug, `0` clippy warnings, `44.05 ms` full spa latency, `14.28 MB` peak RSS)
+**Active sprint:** `v0.5.0` Phase D Ecosystem Integrations, Custom Rules & Publish Automation (`D1` and `D2` complete; Next up: Cycle 15 `D3`)
+**Overall health:** Green (`108/108` tests passing in debug, `0` clippy warnings, `40.19 ms` full spa latency, `14.91 MB` peak RSS)
 
 ## 1. Executive pulse
 
-* **What just shipped (`Cycle 13` / Roadmap `D1`):**
-  * **Core Pre-Commit Gate (`crates/core/src/discharge/gate.rs`):** Added `evaluate_pre_commit_gate` and extracted the shared `determine_gate_outcome` helper to stream staged git index diffs (`git diff --cached -U0`) with bounded `MAX_DIFF_LINES` / `MAX_SECRET_LEAKS` caps and zero canary false positives from stale checkpoints or untracked files.
-  * **CLI Pre-Commit Hook Support (`crates/cli/src/hook.rs`):** Added `--pre-commit` to `ooo hook install`, `uninstall`, `status`, and `check` behind a parameterized `HookKind { PrePush, PreCommit }` and shared `print_gate_report` helper, keeping all `pre-push` APIs intact and rejecting invalid `--pre-commit` + `--range`/`--stdin` combinations.
-  * **CLI Detox JSON Output (`crates/cli/src/lib.rs`):** Added `--json` to `ooo detox` (suppressing banner and non-JSON stdout lines) with structured `DetoxJsonReport` (`ooo detox --json`), `DetoxFleetReport` (`ooo detox --all --json`), and `DetoxInPlaceReport` (`ooo detox --redact-in-place [--all] [--backup] --json`) outputs.
-  * **Verification & Docs Sync (`99/99` Passing):** Added `8` new tests across `gate.rs`, `hook.rs`, and `cli/lib.rs`, updated `README.md`, `llms.txt`, and `skills/agent-ooo/SKILL.md`, and smoke-tested release binaries (`ooo -y detox --json`, `ooo detox --all --json`, `ooo hook check --pre-commit`).
-  * **Fresh Scheduled Autonomous Execution:** Cycle 13 ran in a fresh unattended session (`517ff8c1`) delegating implementation, test authoring, and docs sync to Flash (`6a6c58ca`). Reported `ooo checkin` ledger total was **`$3.2176`** (`$2.0533` subagent + `$1.1643` coordinator at `gemini-4-hydrogen-tiered-high` fallback rate; **`$1.4421`** with subagent at Flash rates).
-* **Next queued slice (`Cycle 14` / Roadmap `D2`):**
-  * **Custom Secret Pattern Rules (`.agent-ooo/rules.toml`):** Allow teams to configure bounded custom regex and fast-path prefix detectors (such as internal API key prefixes, Slack `xoxb-` tokens, or Stripe `rk_live_` keys) in `.agent-ooo/rules.toml` for `sanitizer.rs` and `gate.rs` with zero unbounded allocations.
+* **What just shipped (`Cycle 14` / Roadmap `D2`):**
+  * **Custom Secret Rules Engine (`crates/core/src/detox/rules.rs`):** Added `CustomRuleSet` and `rules_path` loading `.agent-ooo/rules.toml` (`toml = "0.8"`) with `#[serde(deny_unknown_fields)]`, `version = 1` validation, hard caps (`64 KB` file limit via `File::take`, `64` rules, `8` prefixes per rule, `512`-byte patterns, `256 KB` regex/DFA limit, empty-match rejection, symlink rejection), prefix-only boundary-aware matching, and a zero-allocation `first_byte_mask` fast-path pre-filter (`has_candidate`).
+  * **Constant-Memory Sanitizer & Gate Integration (`sanitizer.rs`, `scrub.rs`, `pipeline.rs`, `exporter.rs`, `spillover.rs`, `gate.rs`, `cli`, `mcp`):** Added `*_with_rules` APIs with an `O(1)`-memory cursor loop (`next_secret_match`) preserving the zero-overhead fast path when no `rules.toml` exists, and wired workspace `CustomRuleSet` loading into `ooo detox` (single, `--all`, `--redact-in-place`), `ooo checkin --card`, `ooo spa`, `ooo reset`, `ooo export`, CAS recall, `ooo hook check` (both pre-commit and pre-push), and MCP `detox` / `export` / `spa`.
+  * **Verification & Docs Sync (`108/108` Passing):** Added `9` new tests across `rules.rs`, `sanitizer.rs`, `scrub.rs`, `gate.rs`, `cli/lib.rs`, and `mcp/lib.rs`, verified release clean sanitizer throughput (`539.54 MB/s` scan / `905.01 MB/s` sanitize), updated `README.md`, `llms.txt`, `skills/agent-ooo/SKILL.md`, and `CHANGELOG.md`, and smoke-tested release binaries (`ooo -y detox --json`, `ooo hook check --pre-commit`).
+  * **Fresh Scheduled Autonomous Execution:** Cycle 14 ran in a fresh unattended session (`49db6e85`) delegating implementation, test authoring, and docs sync to Flash (`777a09dc`). Reported `ooo checkin` ledger total was **`$4.6261`** (`$3.3536` subagent + `$1.2725` coordinator at `gemini-4-hydrogen-tiered-high` fallback rate; **`$1.7206`** with subagent at Flash rates).
+* **Next queued slice (`Cycle 15` / Roadmap `D3`):**
+  * **Multi-Harness Discovery Expansion (Gemini CLI, Zed AI, OpenCode) & Subagent Rollup:** Expand `checkin::discovery` and `parser.rs` to auto-discover Gemini CLI (`~/.gemini/tmp`), Zed AI, and OpenCode session transcripts (`10` harnesses total) plus parent-child subagent attribution in `ooo checkin --all`.
 * **Schedule & founder action item:**
-  * Recurring schedule is configured in `agent-ooo-autonomous-sprint` (`Mon / Wed / Fri at 9:00 AM PT`; next window: **Monday, Dec 14, 2026 at 9:00 AM PT**). Phase A (`A0` through `A4`), Phase B (`B1` through `B3`), Phase C (`C1` through `C5`), and Phase D item `D1` are complete on `main`; `D2` through `D5` remain queued for `v0.5.0`.
+  * Recurring schedule is configured in `agent-ooo-autonomous-sprint` (`Mon / Wed / Fri at 9:00 AM PT`; next window: **Wednesday, Dec 16, 2026 at 9:00 AM PT**). Phase A (`A0` through `A4`), Phase B (`B1` through `B3`), Phase C (`C1` through `C5`), and Phase D items `D1` and `D2` are complete on `main`; `D3` through `D5` remain queued for `v0.5.0`.
 
 ## 2. Core KPIs, growth & credit ledger
 
-| Category | Metric | Previous (`Cycle 12`) | Current (`Cycle 13`, 2026-12-11) | Target (`v0.5.0`) |
+| Category | Metric | Previous (`Cycle 13`) | Current (`Cycle 14`, 2026-12-14) | Target (`v0.5.0`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Product Quality** | Workspace unit + integration tests | `91` passing | `99` passing (`0` failing) | `105+` passing |
-| **Engine Speed** | `ooo spa` release latency (current session) | `26.75 ms` | `44.05 ms` | `< 50 ms` spa / `< 100 ms` fleet (Met) |
-| **Memory Bound** | Peak RSS (`maximum resident set size`) | `13.87 MB` | `14.28 MB` | `< 24 MB` (Met) |
-| **Coverage** | Supported agent harnesses | `7` + `v0.4.0` Tagged Release | `7` + `ooo detox --json` + Pre-Commit Hook Gate (`--pre-commit`) | `10+` |
-| **Distribution** | GitHub release downloads (cumulative across tags) | `24` (`4` on `v0.3.0`) | `34` (`10` on `v0.4.0`, `+10` delta) | `100+` |
+| **Product Quality** | Workspace unit + integration tests | `99` passing | `108` passing (`0` failing) | `105+` passing (Met) |
+| **Engine Speed** | `ooo spa` release latency (current session) | `44.05 ms` | `40.19 ms` | `< 50 ms` spa / `< 100 ms` fleet (Met) |
+| **Memory Bound** | Peak RSS (`maximum resident set size`) | `14.28 MB` | `14.91 MB` | `< 24 MB` (Met) |
+| **Coverage** | Supported agent harnesses | `7` + `ooo detox --json` + Pre-Commit Hook Gate (`--pre-commit`) | `7` + Custom Secret Rules (`.agent-ooo/rules.toml`) + `ooo detox --json` + Pre-Commit Gate | `10+` |
+| **Distribution** | GitHub release downloads (cumulative across tags) | `34` (`10` on `v0.4.0`) | `34` (`10` on `v0.4.0`, `0` delta) | `100+` |
 | **Distribution** | GitHub stars / forks / open issues | `1` / `0` / `0` | `1` / `0` / `0` | Track weekly delta |
-| **Ops Credit Spend** | Fresh autonomous cycle token & spend ledger | `$1.4026` (`$0.9175` with subagent at Flash rates) | `$2.0533` Subagent (`192.1k` in / `44.8k` out, fallback rate) + `$1.1643` Coordinator (`222.1k` in / `12.3k` out) = **`$3.2176`** (**`$1.4421`** with subagent at Flash rates) | `< $1.00` / fresh autonomous run |
+| **Ops Credit Spend** | Fresh autonomous cycle token & spend ledger | `$3.2176` (`$1.4421` with subagent at Flash rates) | `$3.3536` Subagent (`297.6k` in / `65.3k` out, fallback rate) + `$1.2725` Coordinator (`159.3k` in / `22.9k` out) = **`$4.6261`** (**`$1.7206`** with subagent at Flash rates) | `< $1.00` / fresh autonomous run |
 
 ## 3. Model routing & cost governance charter
 

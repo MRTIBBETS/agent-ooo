@@ -44,7 +44,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
 
 - [x] **D1. `ooo detox --json` & Pre-Commit Hook Support (`ooo hook install --pre-commit`) (`Cycle 13`):**
   - Add `--json` output to `ooo detox` (including `--all --json` fleet credential posture reporting) for CI/automation parity with `ooo checkin --json`, and add `--pre-commit` support to `ooo hook install` / `uninstall` / `status` / `check` to block staged credential leaks before commits are created.
-- [ ] **D2. Custom Secret Pattern Rules (`.agent-ooo/rules.toml`):**
+- [x] **D2. Custom Secret Pattern Rules (`.agent-ooo/rules.toml`) (`Cycle 14`):**
   - Allow teams to configure bounded custom regex and fast-path prefix detectors (such as internal API key prefixes, Slack `xoxb-` tokens, or Stripe `rk_live_` keys) in `.agent-ooo/rules.toml` for `sanitizer.rs` and `gate.rs` with zero unbounded allocations.
 - [ ] **D3. Multi-Harness Discovery Expansion (Gemini CLI, Zed AI, OpenCode) & Subagent Rollup:**
   - Expand `checkin::discovery` and `parser.rs` to auto-discover Gemini CLI (`~/.gemini/tmp`), Zed AI, and OpenCode session transcripts (`10` harnesses total) plus parent-child subagent attribution in `ooo checkin --all`.

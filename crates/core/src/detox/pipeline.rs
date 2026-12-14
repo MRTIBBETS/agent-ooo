@@ -1,5 +1,6 @@
 use super::arena::MemoryArena;
-use super::sanitizer::sanitize_content;
+use super::rules::CustomRuleSet;
+use super::sanitizer::sanitize_content_with_rules;
 use super::spillover::manage_spillover_with_handle;
 use super::DetoxReceipt;
 
@@ -26,12 +27,13 @@ fn push_recall_handle(handles: &mut Vec<String>, handle: String) {
 fn sanitize_nested(
     value: &mut Value,
     workspace_dir: &Path,
+    rules: &CustomRuleSet,
     receipt: &mut DetoxReceipt,
 ) -> (usize, i64) {
     match value {
         Value::String(s) => {
             let original_len = s.len() as i64;
-            let (clean, red) = sanitize_content(s);
+            let (clean, red) = sanitize_content_with_rules(s, rules);
             let final_str = match manage_spillover_with_handle(&clean, workspace_dir) {
                 Ok((spilled_str, Some(handle))) => {
                     receipt.spilled_payloads_count += 1;
@@ -46,7 +48,7 @@ fn sanitize_nested(
             (red, d)
         }
         Value::Array(items) => items.iter_mut().fold((0, 0), |(r, d), item| {
-            let (r2, d2) = sanitize_nested(item, workspace_dir, receipt);
+            let (r2, d2) = sanitize_nested(item, workspace_dir, rules, receipt);
             (r + r2, d + d2)
         }),
         Value::Object(map) => {
@@ -67,7 +69,7 @@ fn sanitize_nested(
                 ) {
                     continue;
                 }
-                let (r, d) = sanitize_nested(field, workspace_dir, receipt);
+                let (r, d) = sanitize_nested(field, workspace_dir, rules, receipt);
                 totals.0 += r;
                 totals.1 += d;
             }
@@ -82,6 +84,7 @@ pub fn execute_detox(
     transcript_path: &Path,
     workspace_dir: &Path,
 ) -> Result<(MemoryArena, DetoxReceipt), String> {
+    let rules = CustomRuleSet::load_from_workspace(workspace_dir).map_err(|e| e.to_string())?;
     let target_path = crate::checkin::discovery::resolve_scan_target(transcript_path);
     let file = File::open(target_path).map_err(|e| e.to_string())?;
     let reader = BufReader::new(file);
@@ -150,7 +153,8 @@ pub fn execute_detox(
                 if let Some(content_val) = value.get_mut(top_key) {
                     if let Some(content_str) = content_val.as_str() {
                         let original_len = content_str.len() as i64;
-                        let (sanitized_str, red_count) = sanitize_content(content_str);
+                        let (sanitized_str, red_count) =
+                            sanitize_content_with_rules(content_str, &rules);
                         receipt.redactions_count += red_count;
 
                         // Check for spillover (large tool outputs)
@@ -182,7 +186,8 @@ pub fn execute_detox(
                     if let Some(output_val) = resp.get_mut("output") {
                         if let Some(output_str) = output_val.as_str() {
                             let original_len = output_str.len() as i64;
-                            let (sanitized_str, red_count) = sanitize_content(output_str);
+                            let (sanitized_str, red_count) =
+                                sanitize_content_with_rules(output_str, &rules);
                             receipt.redactions_count += red_count;
 
                             if let Ok((final_str, maybe_handle)) =
@@ -202,7 +207,8 @@ pub fn execute_detox(
 
             // Also sanitize tool_calls arguments (Antigravity / OpenAI function call schema)
             if let Some(tool_calls) = value.get_mut("tool_calls") {
-                let (red_count, d) = sanitize_nested(tool_calls, workspace_dir, &mut receipt);
+                let (red_count, d) =
+                    sanitize_nested(tool_calls, workspace_dir, &rules, &mut receipt);
                 receipt.redactions_count += red_count;
                 delta += d;
             }
@@ -211,7 +217,8 @@ pub fn execute_detox(
             if let Some(message_content) =
                 value.get_mut("message").and_then(|m| m.get_mut("content"))
             {
-                let (red_count, d) = sanitize_nested(message_content, workspace_dir, &mut receipt);
+                let (red_count, d) =
+                    sanitize_nested(message_content, workspace_dir, &rules, &mut receipt);
                 receipt.redactions_count += red_count;
                 delta += d;
             }
