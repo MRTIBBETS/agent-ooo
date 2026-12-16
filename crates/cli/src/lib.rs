@@ -41,10 +41,10 @@ pub enum Commands {
         /// Render a compact, screenshot-ready ANSI terminal vitals card
         #[arg(long)]
         card: bool,
-        /// Run the Schema Drift Doctor across all 7 discovered harnesses (or a single transcript)
+        /// Run the Schema Drift Doctor across all 10 discovered harnesses (or a single transcript)
         #[arg(long)]
         doctor: bool,
-        /// Aggregate machine-wide fleet vitals and token FinOps rollup across all 7 discovered harnesses
+        /// Aggregate machine-wide fleet vitals and token FinOps rollup across all 10 discovered harnesses
         #[arg(short, long)]
         all: bool,
         /// Output machine-readable JSON
@@ -801,7 +801,10 @@ fn print_fleet_report(report: &fleet::FleetReport) {
         return;
     }
 
-    println!("\nHarness Breakdown (7 supported):");
+    println!(
+        "\nHarness Breakdown ({} supported):",
+        doctor::SUPPORTED_HARNESSES.len()
+    );
     for harness in doctor::SUPPORTED_HARNESSES {
         if let Some(summary) = report
             .harness_summaries
@@ -872,6 +875,38 @@ fn print_fleet_report(report: &fleet::FleetReport) {
             );
         }
     }
+
+    if report.subagent_rollup.total_subagent_sessions > 0 {
+        let rollup = &report.subagent_rollup;
+        let orphan_note = if rollup.orphan_subagent_sessions > 0 {
+            format!(" | {} orphan(s)", rollup.orphan_subagent_sessions)
+        } else {
+            String::new()
+        };
+        println!(
+            "\nSubagent Attribution: {} subagent session(s) across {} linked parent(s){}",
+            rollup.total_subagent_sessions, rollup.parent_sessions_with_subagents, orphan_note
+        );
+        println!(
+            "  Subagent Totals: {} in | {} cache_read | {} out | ~${:.4}",
+            card::format_compact_tokens(rollup.subagent_api_input_tokens),
+            card::format_compact_tokens(rollup.subagent_api_cache_read_tokens),
+            card::format_compact_tokens(rollup.subagent_api_output_tokens),
+            rollup.subagent_estimated_cost_usd
+        );
+        for parent in &rollup.parent_rollups {
+            println!(
+                "  {} ({}, {}): ${:.4} + {} subagent(s) ${:.4} = ${:.4} total",
+                parent.parent_session_id.bold(),
+                parent.agent_harness,
+                parent.parent_model_id,
+                parent.parent_cost_usd,
+                parent.subagent_count,
+                parent.subagent_cost_usd,
+                parent.combined_cost_usd
+            );
+        }
+    }
 }
 
 fn format_severity_badge(severity: doctor::DoctorSeverity) -> colored::ColoredString {
@@ -899,7 +934,10 @@ fn print_doctor_report(report: &doctor::DoctorReport) {
         report.fail_count
     );
 
-    println!("\nHarness Coverage (7 supported):");
+    println!(
+        "\nHarness Coverage ({} supported):",
+        doctor::SUPPORTED_HARNESSES.len()
+    );
     for harness in doctor::SUPPORTED_HARNESSES {
         if let Some(summary) = report
             .harness_summaries
@@ -2557,5 +2595,69 @@ pattern = 'xoxb-[0-9A-Za-z-]{20,}'
         assert!(!scrubbed.contains(slack));
         assert!(scrubbed.contains("[REDACTED_SECRET]"));
         assert!(dir.path().join("session.jsonl.bak").is_file());
+    }
+
+    #[test]
+    fn test_cli_10_harnesses_and_subagent_rollup_rendering() {
+        assert_eq!(doctor::SUPPORTED_HARNESSES.len(), 10);
+        assert!(doctor::SUPPORTED_HARNESSES.contains(&"Gemini CLI"));
+        assert!(doctor::SUPPORTED_HARNESSES.contains(&"Zed AI"));
+        assert!(doctor::SUPPORTED_HARNESSES.contains(&"OpenCode"));
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let parent_path = dir.path().join("parent-1.jsonl");
+        let child_path = dir.path().join("parent-1/subagents/agent-child-1.jsonl");
+        std::fs::create_dir_all(child_path.parent().unwrap()).unwrap();
+
+        std::fs::write(
+            &parent_path,
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"Delegate"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"role":"assistant","model":"claude-3-5-sonnet","usage":{"input_tokens":100000,"output_tokens":10000},"content":[{"type":"tool_use","id":"t1","name":"Task","input":{"prompt":"work"}}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &child_path,
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"Work"}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"role":"assistant","model":"gemini-2.5-flash","usage":{"input_tokens":100000,"output_tokens":10000},"content":"done"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let child_metrics = parser::parse_transcript(&child_path).unwrap();
+        let child_receipt = triage::calculate_triage(&child_path, child_metrics);
+        assert_eq!(child_receipt.parent_session_id.as_deref(), Some("parent-1"));
+
+        let candidates = vec![
+            discovery::SessionCandidate {
+                path: parent_path.clone(),
+                modified: std::time::SystemTime::UNIX_EPOCH,
+                agent_type: "Claude Code".to_string(),
+                size_bytes: 100,
+            },
+            discovery::SessionCandidate {
+                path: child_path.clone(),
+                modified: std::time::SystemTime::UNIX_EPOCH,
+                agent_type: "Claude Code".to_string(),
+                size_bytes: 100,
+            },
+        ];
+
+        let fleet_report = fleet::analyze_candidates(&candidates, 100);
+        assert_eq!(
+            fleet_report.subagent_rollup.parent_sessions_with_subagents,
+            1
+        );
+        assert_eq!(fleet_report.subagent_rollup.total_subagent_sessions, 1);
+        print_fleet_report(&fleet_report);
+
+        let doctor_report = doctor::diagnose_candidates(&candidates, 100);
+        print_doctor_report(&doctor_report);
     }
 }

@@ -78,6 +78,8 @@ pub fn calculate_triage(transcript_path: &Path, metrics: TranscriptMetrics) -> T
 
     let session_id = crate::checkin::discovery::session_id_for(transcript_path);
     let agent_harness = crate::checkin::discovery::agent_harness_for(transcript_path);
+    let parent_session_id = metrics.parent_session_id;
+    let child_session_ids = metrics.child_session_ids;
     let model_id = metrics
         .model_id
         .unwrap_or_else(|| "unspecified".to_string());
@@ -209,6 +211,8 @@ pub fn calculate_triage(transcript_path: &Path, metrics: TranscriptMetrics) -> T
     TriageReceipt {
         session_id,
         transcript_path: path_str,
+        parent_session_id,
+        child_session_ids,
         total_input_tokens: metrics.total_input_tokens,
         loop_lock_detected,
         repetition_count: max_repetition,

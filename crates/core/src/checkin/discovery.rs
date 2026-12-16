@@ -1,7 +1,10 @@
 use dialoguer::{theme::ColorfulTheme, Select};
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+const MAX_TREE_CANDIDATES: usize = 512;
 
 #[derive(Debug, Clone)]
 pub struct SessionCandidate {
@@ -54,6 +57,93 @@ fn scan_antigravity_brain(
     }
 }
 
+fn is_skipped_tree_dir(dir_name: &std::ffi::OsStr) -> bool {
+    dir_name == "node_modules"
+        || dir_name == ".git"
+        || dir_name == "target"
+        || dir_name == ".venv"
+        || dir_name == "chunks"
+}
+
+fn scan_transcript_tree_inner<F, D>(
+    candidates: &mut Vec<SessionCandidate>,
+    dir: &Path,
+    agent_type: &str,
+    max_depth: usize,
+    tree_added: &mut usize,
+    predicate: &F,
+    skip_dir: &D,
+) where
+    F: Fn(&Path) -> bool,
+    D: Fn(&Path) -> bool,
+{
+    if max_depth == 0 || *tree_added >= MAX_TREE_CANDIDATES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(MAX_TREE_CANDIDATES) {
+        if *tree_added >= MAX_TREE_CANDIDATES {
+            break;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_file() {
+            if predicate(&path) {
+                let before = candidates.len();
+                push_candidate(candidates, path, agent_type);
+                if candidates.len() > before {
+                    *tree_added += 1;
+                }
+            }
+        } else if file_type.is_dir() && max_depth > 1 {
+            let dir_name = entry.file_name();
+            if is_skipped_tree_dir(&dir_name) || skip_dir(&path) {
+                continue;
+            }
+            scan_transcript_tree_inner(
+                candidates,
+                &path,
+                agent_type,
+                max_depth - 1,
+                tree_added,
+                predicate,
+                skip_dir,
+            );
+        }
+    }
+}
+
+/// Recursively scans `dir` up to `max_depth` for transcript files matching `predicate`
+/// (capped at `MAX_TREE_CANDIDATES` files per tree). `max_depth = 1` checks files directly in `dir`.
+pub fn scan_transcript_tree<F>(
+    candidates: &mut Vec<SessionCandidate>,
+    dir: &Path,
+    agent_type: &str,
+    max_depth: usize,
+    predicate: F,
+) where
+    F: Fn(&Path) -> bool,
+{
+    let mut tree_added = 0usize;
+    scan_transcript_tree_inner(
+        candidates,
+        dir,
+        agent_type,
+        max_depth,
+        &mut tree_added,
+        &predicate,
+        &|_| false,
+    );
+}
+
+fn is_jsonl_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+}
+
 /// Recursively scans `dir` up to `max_depth` for `*.jsonl` files (capped at 512 files per tree).
 /// `max_depth = 1` checks files directly in `dir`.
 pub fn scan_jsonl_tree(
@@ -62,30 +152,7 @@ pub fn scan_jsonl_tree(
     agent_type: &str,
     max_depth: usize,
 ) {
-    const MAX_TREE_CANDIDATES: usize = 512;
-    if max_depth == 0 || candidates.len() >= MAX_TREE_CANDIDATES * 4 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten().take(MAX_TREE_CANDIDATES) {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        if file_type.is_file() {
-            if path.extension().map(|e| e == "jsonl").unwrap_or(false) {
-                push_candidate(candidates, path, agent_type);
-            }
-        } else if file_type.is_dir() && max_depth > 1 {
-            let dir_name = entry.file_name();
-            if dir_name == "node_modules" || dir_name == ".git" || dir_name == "target" {
-                continue;
-            }
-            scan_jsonl_tree(candidates, &path, agent_type, max_depth - 1);
-        }
-    }
+    scan_transcript_tree(candidates, dir, agent_type, max_depth, is_jsonl_file);
 }
 
 /// Pushes every `*.jsonl` file directly inside `dir`.
@@ -93,11 +160,69 @@ fn scan_jsonl_dir(candidates: &mut Vec<SessionCandidate>, dir: &Path, agent_type
     scan_jsonl_tree(candidates, dir, agent_type, 1);
 }
 
-/// Finds the most recently modified transcript files across known agent directories.
-pub fn discover_recent_transcripts() -> Vec<SessionCandidate> {
-    let home = env::var("HOME").unwrap_or_else(|_| String::from("~"));
-    let home = Path::new(&home);
+fn is_gemini_cli_transcript(path: &Path) -> bool {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("jsonl") => true,
+        Some("json") => {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                return false;
+            };
+            name.starts_with("session-") && !name.starts_with("checkpoint-") && name != "logs.json"
+        }
+        _ => false,
+    }
+}
+
+fn is_zed_ai_transcript(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("jsonl" | "json")
+    )
+}
+
+fn is_opencode_shard_dir(root: &Path, dir: &Path) -> bool {
+    let rel = dir.strip_prefix(root).unwrap_or(dir);
+    let mut prev_storage = false;
+    for comp in rel.components() {
+        let s = comp.as_os_str();
+        if prev_storage && (s == "message" || s == "part") {
+            return true;
+        }
+        prev_storage = s == "storage";
+    }
+    false
+}
+
+fn is_opencode_transcript(root: &Path, path: &Path) -> bool {
+    if is_opencode_shard_dir(root, path) {
+        return false;
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("jsonl") => true,
+        Some("json") => {
+            let Some(parent) = path.parent() else {
+                return false;
+            };
+            let rel_parent = parent.strip_prefix(root).unwrap_or(parent);
+            rel_parent.components().any(|c| {
+                let s = c.as_os_str();
+                s == "session" || s == "sessions"
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Discovers transcript files across all 10 supported harnesses under explicit root directories.
+pub fn discover_transcripts_in_roots(
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+    gemini_cli_home: Option<&Path>,
+) -> Vec<SessionCandidate> {
     let mut candidates = Vec::new();
+    let xdg_data_dir = xdg_data_home
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local").join("share"));
 
     // 1. Antigravity: ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl
     scan_antigravity_brain(
@@ -113,11 +238,11 @@ pub fn discover_recent_transcripts() -> Vec<SessionCandidate> {
         "Antigravity IDE",
     );
 
-    // 3. Claude Code: ~/.claude/projects/<project>/<session>.jsonl (legacy: ~/.claude/logs/*.jsonl)
+    // 3. Claude Code: ~/.claude/projects/<project>/<session>.jsonl and subagents/agent-*.jsonl
     if let Ok(projects) = fs::read_dir(home.join(".claude").join("projects")) {
         for project in projects.flatten() {
             if project.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                scan_jsonl_dir(&mut candidates, &project.path(), "Claude Code");
+                scan_jsonl_tree(&mut candidates, &project.path(), "Claude Code", 3);
             }
         }
     }
@@ -127,7 +252,7 @@ pub fn discover_recent_transcripts() -> Vec<SessionCandidate> {
         "Claude Code",
     );
 
-    // 4. Cursor: ~/.cursor/sessions/*.jsonl (unverified layout)
+    // 4. Cursor: ~/.cursor/sessions/*.jsonl
     scan_jsonl_dir(
         &mut candidates,
         &home.join(".cursor").join("sessions"),
@@ -160,9 +285,90 @@ pub fn discover_recent_transcripts() -> Vec<SessionCandidate> {
     scan_jsonl_tree(&mut candidates, &home.join(".cline"), "Cline", 3);
     scan_jsonl_tree(&mut candidates, &home.join(".roo-code"), "Cline", 3);
 
+    // 8. Gemini CLI: $GEMINI_CLI_HOME/tmp and ~/.gemini/tmp (depth up to 4)
+    let default_gemini_dir = home.join(".gemini");
+    let primary_gemini_dir = gemini_cli_home.unwrap_or(&default_gemini_dir);
+    scan_transcript_tree(
+        &mut candidates,
+        &primary_gemini_dir.join("tmp"),
+        "Gemini CLI",
+        4,
+        is_gemini_cli_transcript,
+    );
+    if primary_gemini_dir != default_gemini_dir {
+        scan_transcript_tree(
+            &mut candidates,
+            &default_gemini_dir.join("tmp"),
+            "Gemini CLI",
+            4,
+            is_gemini_cli_transcript,
+        );
+    }
+
+    // 9. Zed AI: threads and conversations directories (depth up to 3)
+    let zed_roots = [
+        home.join("Library")
+            .join("Application Support")
+            .join("Zed")
+            .join("threads"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Zed")
+            .join("conversations"),
+        xdg_data_dir.join("zed").join("threads"),
+        xdg_data_dir.join("zed").join("conversations"),
+        home.join(".zed").join("threads"),
+        home.join(".zed").join("conversations"),
+    ];
+    for zed_root in &zed_roots {
+        scan_transcript_tree(&mut candidates, zed_root, "Zed AI", 3, is_zed_ai_transcript);
+    }
+
+    // 10. OpenCode: XDG data dir, macOS Application Support, and ~/.opencode (depth up to 6)
+    let opencode_roots = [
+        xdg_data_dir.join("opencode"),
+        home.join("Library")
+            .join("Application Support")
+            .join("opencode"),
+        home.join(".opencode"),
+    ];
+    for opencode_root in &opencode_roots {
+        let mut tree_added = 0usize;
+        scan_transcript_tree_inner(
+            &mut candidates,
+            opencode_root,
+            "OpenCode",
+            6,
+            &mut tree_added,
+            &|p| is_opencode_transcript(opencode_root, p),
+            &|d| is_opencode_shard_dir(opencode_root, d),
+        );
+    }
+
+    // Deduplicate paths when environment overrides overlap default directories
+    let mut seen_paths = HashSet::with_capacity(candidates.len());
+    candidates.retain(|c| seen_paths.insert(c.path.clone()));
+
     // Sort by most recent first
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.modified));
+    candidates.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.path.cmp(&b.path))
+    });
     candidates
+}
+
+/// Finds the most recently modified transcript files across known agent directories.
+pub fn discover_recent_transcripts() -> Vec<SessionCandidate> {
+    let home_str = env::var("HOME").unwrap_or_else(|_| String::from("~"));
+    let home = Path::new(&home_str);
+    let xdg_data_home = env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let gemini_cli_home = env::var_os("GEMINI_CLI_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    discover_transcripts_in_roots(home, xdg_data_home.as_deref(), gemini_cli_home.as_deref())
 }
 
 /// Derives a stable session identifier from a transcript path.
@@ -196,6 +402,29 @@ pub fn session_id_for(path: &Path) -> String {
         .unwrap_or_else(|| "unknown_session".to_string())
 }
 
+/// Derives a parent session identifier from nested subagent transcript paths
+/// matching `.../<parent_session_id>/subagents/<file>.jsonl`.
+pub fn parent_session_id_from_path(path: &Path) -> Option<String> {
+    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return None;
+    }
+    let parent = path.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) != Some("subagents") {
+        return None;
+    }
+    let grandparent = parent.parent()?;
+    let id = grandparent
+        .file_name()?
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
 /// Identifies the originating agent harness from a transcript path.
 pub fn agent_harness_for(path: &Path) -> String {
     let s = path.to_string_lossy();
@@ -213,6 +442,30 @@ pub fn agent_harness_for(path: &Path) -> String {
         "Windsurf".to_string()
     } else if s.contains(".cline") || s.contains(".roo-code") {
         "Cline".to_string()
+    } else if s.contains("/.gemini/tmp/")
+        || s.contains("\\.gemini\\tmp\\")
+        || s.contains("/gemini/tmp/")
+        || s.contains("\\gemini\\tmp\\")
+    {
+        "Gemini CLI".to_string()
+    } else if s.contains("/Zed/threads")
+        || s.contains("\\Zed\\threads")
+        || s.contains("/Zed/conversations")
+        || s.contains("\\Zed\\conversations")
+        || s.contains("/zed/threads")
+        || s.contains("\\zed\\threads")
+        || s.contains("/zed/conversations")
+        || s.contains("\\zed\\conversations")
+        || s.contains("/.zed/")
+        || s.contains("\\.zed\\")
+    {
+        "Zed AI".to_string()
+    } else if s.contains("/opencode/")
+        || s.contains("\\opencode\\")
+        || s.contains("/.opencode/")
+        || s.contains("\\.opencode\\")
+    {
+        "OpenCode".to_string()
     } else {
         "Generic JSONL".to_string()
     }
@@ -266,7 +519,7 @@ pub fn resolve_transcript_non_interactive(explicit_path: Option<&str>) -> Result
         .next()
         .map(|c| c.path)
         .ok_or_else(|| {
-            "Could not auto-discover any agent transcripts in ~/.gemini, ~/.claude, ~/.codex, or ~/.cursor"
+            "Could not auto-discover any agent transcripts in ~/.gemini (Antigravity / Gemini CLI), ~/.claude, ~/.codex, ~/.cursor, ~/.windsurf, ~/.cline, Zed, or OpenCode"
                 .to_string()
         })
 }
@@ -305,7 +558,7 @@ pub fn resolve_transcript_path_with_mode(
 
     if candidates.is_empty() {
         return Err(
-            "Could not auto-discover any agent transcripts in ~/.gemini, ~/.claude, ~/.codex, or ~/.cursor"
+            "Could not auto-discover any agent transcripts in ~/.gemini (Antigravity / Gemini CLI), ~/.claude, ~/.codex, ~/.cursor, ~/.windsurf, ~/.cline, Zed, or OpenCode"
                 .to_string(),
         );
     }
@@ -495,5 +748,184 @@ mod tests {
         let windsurf_transcript =
             Path::new("/home/user/.codeium/windsurf/cascade/session-456/transcript.jsonl");
         assert_eq!(session_id_for(windsurf_transcript), "session-456");
+    }
+
+    #[test]
+    fn test_agent_harness_for_new_harnesses_and_priority() {
+        assert_eq!(
+            agent_harness_for(Path::new(
+                "/home/user/.gemini/tmp/proj/chats/session-1.json"
+            )),
+            "Gemini CLI"
+        );
+        assert_eq!(
+            agent_harness_for(Path::new(
+                r"C:\Users\me\.gemini\tmp\proj\chats\session-1.jsonl"
+            )),
+            "Gemini CLI"
+        );
+        assert_eq!(
+            agent_harness_for(Path::new("/opt/gemini/tmp/proj/session-2.json")),
+            "Gemini CLI"
+        );
+        // Antigravity must stay ahead of Gemini CLI
+        assert_eq!(
+            agent_harness_for(Path::new(
+                "/home/user/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl"
+            )),
+            "Antigravity"
+        );
+        assert_eq!(
+            agent_harness_for(Path::new(
+                "/home/user/.gemini/antigravity-ide/brain/abc/.system_generated/logs/transcript.jsonl"
+            )),
+            "Antigravity IDE"
+        );
+
+        assert_eq!(
+            agent_harness_for(Path::new(
+                "/Users/me/Library/Application Support/Zed/threads/thread-1.json"
+            )),
+            "Zed AI"
+        );
+        assert_eq!(
+            agent_harness_for(Path::new(
+                "/home/user/.local/share/zed/conversations/conv-1.json"
+            )),
+            "Zed AI"
+        );
+        assert_eq!(
+            agent_harness_for(Path::new(r"C:\Users\me\.zed\threads\t1.jsonl")),
+            "Zed AI"
+        );
+
+        assert_eq!(
+            agent_harness_for(Path::new(
+                "/home/user/.local/share/opencode/storage/session/proj/ses_123.json"
+            )),
+            "OpenCode"
+        );
+        assert_eq!(
+            agent_harness_for(Path::new("/home/user/.opencode/sessions/s1.jsonl")),
+            "OpenCode"
+        );
+    }
+
+    #[test]
+    fn test_parent_session_id_from_path() {
+        let subagent = Path::new(
+            "/home/user/.claude/projects/-Users-me-repo/parent-uuid-123/subagents/agent-a1b2.jsonl",
+        );
+        assert_eq!(
+            parent_session_id_from_path(subagent).as_deref(),
+            Some("parent-uuid-123")
+        );
+
+        let top_level =
+            Path::new("/home/user/.claude/projects/-Users-me-repo/parent-uuid-123.jsonl");
+        assert_eq!(parent_session_id_from_path(top_level), None);
+
+        let wrong_ext = Path::new(
+            "/home/user/.claude/projects/-Users-me-repo/parent-uuid-123/subagents/agent-a1b2.json",
+        );
+        assert_eq!(parent_session_id_from_path(wrong_ext), None);
+    }
+
+    #[test]
+    fn test_discover_transcripts_in_roots_10_harnesses_and_exclusions() {
+        let root = tempfile::TempDir::new().expect("temp root");
+        let home = root.path().join("home");
+        let xdg = root.path().join("xdg");
+        let custom_gemini = root.path().join("custom_gemini");
+
+        let write = |p: PathBuf| {
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).expect("create parent");
+            }
+            fs::write(&p, "{}\n").expect("write fixture");
+            p
+        };
+
+        // 1-2. Antigravity & Antigravity IDE
+        let ag = write(
+            home.join(".gemini/antigravity/brain/ag-1/.system_generated/logs/transcript.jsonl"),
+        );
+        let ag_ide = write(home.join(
+            ".gemini/antigravity-ide/brain/ag-ide-1/.system_generated/logs/transcript.jsonl",
+        ));
+
+        // 3. Claude Code parent + subagent
+        let cc_parent = write(home.join(".claude/projects/proj/parent-1.jsonl"));
+        let cc_child =
+            write(home.join(".claude/projects/proj/parent-1/subagents/agent-sub1.jsonl"));
+
+        // 4-7. Cursor, Codex, Windsurf, Cline
+        let cursor = write(home.join(".cursor/sessions/cur-1.jsonl"));
+        let codex = write(home.join(".codex/sessions/2026/12/rollout-1.jsonl"));
+        let windsurf = write(home.join(".windsurf/sessions/ws-1.jsonl"));
+        let cline = write(home.join(".cline/tasks/cline-1.jsonl"));
+
+        // 8. Gemini CLI (custom GEMINI_CLI_HOME + default ~/.gemini/tmp + excluded files)
+        let gem_json = write(custom_gemini.join("tmp/proj-a/chats/session-2026-01.json"));
+        let gem_jsonl = write(home.join(".gemini/tmp/proj-b/chats/session-2026-02.jsonl"));
+        let gem_ckpt = write(custom_gemini.join("tmp/proj-a/chats/checkpoint-1.json"));
+        let gem_logs = write(custom_gemini.join("tmp/proj-a/logs.json"));
+
+        // 9. Zed AI (threads + conversations + excluded db/wal/shm/sqlite)
+        let zed_thread = write(home.join("Library/Application Support/Zed/threads/t1.json"));
+        let zed_conv = write(xdg.join("zed/conversations/c1.jsonl"));
+        let zed_db = write(xdg.join("zed/threads/threads.db"));
+        let zed_wal = write(xdg.join("zed/threads/threads.db-wal"));
+        let zed_sqlite = write(home.join(".zed/threads/data.sqlite"));
+        let zed_shm = write(home.join(".zed/conversations/data.shm"));
+
+        // 10. OpenCode (storage/session + jsonl + excluded message/part shards + root config)
+        let oc_ses = write(xdg.join("opencode/storage/session/proj/ses_001.json"));
+        let oc_jsonl = write(home.join(".opencode/events.jsonl"));
+        let oc_msg_shard = write(xdg.join("opencode/storage/message/ses_001/msg_001.json"));
+        let oc_part_shard = write(xdg.join("opencode/storage/part/msg_001/prt_001.json"));
+        let oc_config = write(xdg.join("opencode/opencode.json"));
+
+        // Skipped dirs (.venv, chunks)
+        let skipped_venv = write(home.join(".cline/.venv/ignored.jsonl"));
+        let skipped_chunks = write(home.join(".cline/chunks/ignored.jsonl"));
+
+        let discovered = discover_transcripts_in_roots(&home, Some(&xdg), Some(&custom_gemini));
+        let paths: Vec<PathBuf> = discovered.iter().map(|c| c.path.clone()).collect();
+
+        for expected in [
+            &ag,
+            &ag_ide,
+            &cc_parent,
+            &cc_child,
+            &cursor,
+            &codex,
+            &windsurf,
+            &cline,
+            &gem_json,
+            &gem_jsonl,
+            &zed_thread,
+            &zed_conv,
+            &oc_ses,
+            &oc_jsonl,
+        ] {
+            assert!(paths.contains(expected), "missing expected: {:?}", expected);
+        }
+
+        for excluded in [
+            &gem_ckpt,
+            &gem_logs,
+            &zed_db,
+            &zed_wal,
+            &zed_sqlite,
+            &zed_shm,
+            &oc_msg_shard,
+            &oc_part_shard,
+            &oc_config,
+            &skipped_venv,
+            &skipped_chunks,
+        ] {
+            assert!(!paths.contains(excluded), "should exclude: {:?}", excluded);
+        }
     }
 }

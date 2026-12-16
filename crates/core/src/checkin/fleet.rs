@@ -4,12 +4,14 @@ use crate::checkin::parser;
 use crate::checkin::triage::{self, ModelTier};
 use crate::checkin::WellnessTier;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 pub const DEFAULT_MAX_FLEET_SESSIONS: usize = 500;
 const TOP_HIGHLIGHTS_LIMIT: usize = 5;
+const MAX_PARENT_ROLLUPS: usize = 10;
+const MAX_ROLLUP_CHILDREN: usize = 16;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConditionDistribution {
@@ -62,6 +64,8 @@ pub struct FleetSessionHighlight {
     pub session_id: String,
     pub agent_harness: String,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
     pub condition: WellnessTier,
     pub rot_index: f64,
     pub loop_lock_detected: bool,
@@ -70,6 +74,46 @@ pub struct FleetSessionHighlight {
     pub api_output_tokens: u64,
     pub estimated_cost_usd: f64,
     pub transcript_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentChildSummary {
+    pub session_id: String,
+    pub agent_harness: String,
+    pub model_id: String,
+    pub condition: WellnessTier,
+    pub rot_index: f64,
+    pub api_input_tokens: u64,
+    pub api_cache_read_tokens: u64,
+    pub api_output_tokens: u64,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParentSubagentRollup {
+    pub parent_session_id: String,
+    pub agent_harness: String,
+    pub parent_model_id: String,
+    pub parent_cost_usd: f64,
+    pub subagent_count: usize,
+    pub subagent_cost_usd: f64,
+    pub combined_cost_usd: f64,
+    pub subagent_api_input_tokens: u64,
+    pub subagent_api_cache_read_tokens: u64,
+    pub subagent_api_output_tokens: u64,
+    pub children: Vec<SubagentChildSummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubagentRollupSummary {
+    pub parent_sessions_with_subagents: usize,
+    pub total_subagent_sessions: usize,
+    pub orphan_subagent_sessions: usize,
+    pub subagent_api_input_tokens: u64,
+    pub subagent_api_cache_read_tokens: u64,
+    pub subagent_api_output_tokens: u64,
+    pub subagent_estimated_cost_usd: f64,
+    pub parent_rollups: Vec<ParentSubagentRollup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +140,7 @@ pub struct FleetReport {
     pub model_tier_mix: Vec<ModelTierSummary>,
     pub top_spend_sessions: Vec<FleetSessionHighlight>,
     pub highest_rot_sessions: Vec<FleetSessionHighlight>,
+    pub subagent_rollup: SubagentRollupSummary,
 }
 
 /// Compact per-session record kept in memory after streaming parse + triage.
@@ -103,6 +148,8 @@ struct SessionFleetEntry {
     session_id: String,
     agent_harness: String,
     model_id: String,
+    parent_session_id: Option<String>,
+    child_session_ids: Vec<String>,
     condition: WellnessTier,
     rot_index: f64,
     loop_lock_detected: bool,
@@ -122,6 +169,7 @@ impl SessionFleetEntry {
             session_id: self.session_id.clone(),
             agent_harness: self.agent_harness.clone(),
             model_id: self.model_id.clone(),
+            parent_session_id: self.parent_session_id.clone(),
             condition: self.condition,
             rot_index: self.rot_index,
             loop_lock_detected: self.loop_lock_detected,
@@ -130,6 +178,20 @@ impl SessionFleetEntry {
             api_output_tokens: self.api_output_tokens,
             estimated_cost_usd: self.estimated_cost_usd,
             transcript_path: self.transcript_path.clone(),
+        }
+    }
+
+    fn to_subagent_child_summary(&self) -> SubagentChildSummary {
+        SubagentChildSummary {
+            session_id: self.session_id.clone(),
+            agent_harness: self.agent_harness.clone(),
+            model_id: self.model_id.clone(),
+            condition: self.condition,
+            rot_index: self.rot_index,
+            api_input_tokens: self.api_input_tokens,
+            api_cache_read_tokens: self.api_cache_read_tokens,
+            api_output_tokens: self.api_output_tokens,
+            estimated_cost_usd: self.estimated_cost_usd,
         }
     }
 }
@@ -223,6 +285,8 @@ fn process_candidate(candidate: &SessionCandidate) -> Option<SessionFleetEntry> 
         session_id: receipt.session_id,
         agent_harness: receipt.vitals.agent_harness,
         model_id: receipt.vitals.model_id,
+        parent_session_id: receipt.parent_session_id,
+        child_session_ids: receipt.child_session_ids,
         condition: receipt.condition,
         rot_index: receipt.degradation_score,
         loop_lock_detected: receipt.loop_lock_detected,
@@ -235,6 +299,147 @@ fn process_candidate(candidate: &SessionCandidate) -> Option<SessionFleetEntry> 
         estimated_cost_usd: receipt.vitals.estimated_session_cost_usd,
         transcript_path: receipt.transcript_path,
     })
+}
+
+fn build_subagent_rollup(entries: &[SessionFleetEntry]) -> SubagentRollupSummary {
+    let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(entries.len());
+    for (idx, entry) in entries.iter().enumerate() {
+        id_to_idx.entry(entry.session_id.as_str()).or_insert(idx);
+    }
+
+    let mut parent_to_children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut linked_children: HashSet<usize> = HashSet::new();
+
+    // 1. Attribute children referenced in a parent's `child_session_ids` (authoritative spawn link)
+    for (parent_idx, entry) in entries.iter().enumerate() {
+        for cid in &entry.child_session_ids {
+            if cid != &entry.session_id {
+                if let Some(&child_idx) = id_to_idx.get(cid.as_str()) {
+                    if child_idx != parent_idx && !linked_children.contains(&child_idx) {
+                        let list = parent_to_children.entry(parent_idx).or_default();
+                        if !list.contains(&child_idx) {
+                            list.push(child_idx);
+                        }
+                        linked_children.insert(child_idx);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Attribute children that declare `parent_session_id` (unless inverted or already linked)
+    for (child_idx, entry) in entries.iter().enumerate() {
+        if linked_children.contains(&child_idx) {
+            continue;
+        }
+        if let Some(ref pid) = entry.parent_session_id {
+            if pid != &entry.session_id {
+                if let Some(&parent_idx) = id_to_idx.get(pid.as_str()) {
+                    let would_invert = parent_to_children
+                        .get(&child_idx)
+                        .is_some_and(|children| children.contains(&parent_idx));
+                    if parent_idx != child_idx && !would_invert {
+                        let list = parent_to_children.entry(parent_idx).or_default();
+                        if !list.contains(&child_idx) {
+                            list.push(child_idx);
+                        }
+                        linked_children.insert(child_idx);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Identify orphan subagents (parent_session_id present, parent not in analyzed entries)
+    let mut orphan_indices = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if !linked_children.contains(&idx)
+            && entry
+                .parent_session_id
+                .as_deref()
+                .is_some_and(|p| p != entry.session_id && !id_to_idx.contains_key(p))
+        {
+            orphan_indices.push(idx);
+        }
+    }
+
+    let mut subagent_api_input_tokens = 0u64;
+    let mut subagent_api_cache_read_tokens = 0u64;
+    let mut subagent_api_output_tokens = 0u64;
+    let mut subagent_estimated_cost_usd = 0.0f64;
+
+    for &idx in linked_children.iter().chain(orphan_indices.iter()) {
+        let entry = &entries[idx];
+        subagent_api_input_tokens += entry.api_input_tokens;
+        subagent_api_cache_read_tokens += entry.api_cache_read_tokens;
+        subagent_api_output_tokens += entry.api_output_tokens;
+        subagent_estimated_cost_usd += entry.estimated_cost_usd;
+    }
+
+    let parent_sessions_with_subagents = parent_to_children.len();
+    let total_subagent_sessions = linked_children.len() + orphan_indices.len();
+    let orphan_subagent_sessions = orphan_indices.len();
+
+    let mut parent_rollups = Vec::with_capacity(parent_to_children.len());
+    for (parent_idx, mut child_indices) in parent_to_children {
+        child_indices.sort_by(|&a, &b| {
+            entries[b]
+                .estimated_cost_usd
+                .total_cmp(&entries[a].estimated_cost_usd)
+                .then_with(|| entries[a].session_id.cmp(&entries[b].session_id))
+        });
+
+        let mut sub_in = 0u64;
+        let mut sub_cache = 0u64;
+        let mut sub_out = 0u64;
+        let mut sub_cost = 0.0f64;
+        for &cidx in &child_indices {
+            let child = &entries[cidx];
+            sub_in += child.api_input_tokens;
+            sub_cache += child.api_cache_read_tokens;
+            sub_out += child.api_output_tokens;
+            sub_cost += child.estimated_cost_usd;
+        }
+
+        let parent = &entries[parent_idx];
+        let children: Vec<SubagentChildSummary> = child_indices
+            .iter()
+            .take(MAX_ROLLUP_CHILDREN)
+            .map(|&cidx| entries[cidx].to_subagent_child_summary())
+            .collect();
+
+        parent_rollups.push(ParentSubagentRollup {
+            parent_session_id: parent.session_id.clone(),
+            agent_harness: parent.agent_harness.clone(),
+            parent_model_id: parent.model_id.clone(),
+            parent_cost_usd: parent.estimated_cost_usd,
+            subagent_count: child_indices.len(),
+            subagent_cost_usd: sub_cost,
+            combined_cost_usd: parent.estimated_cost_usd + sub_cost,
+            subagent_api_input_tokens: sub_in,
+            subagent_api_cache_read_tokens: sub_cache,
+            subagent_api_output_tokens: sub_out,
+            children,
+        });
+    }
+
+    parent_rollups.sort_by(|a, b| {
+        b.combined_cost_usd
+            .total_cmp(&a.combined_cost_usd)
+            .then_with(|| a.parent_session_id.cmp(&b.parent_session_id))
+    });
+    parent_rollups.truncate(MAX_PARENT_ROLLUPS);
+
+    SubagentRollupSummary {
+        parent_sessions_with_subagents,
+        total_subagent_sessions,
+        orphan_subagent_sessions,
+        subagent_api_input_tokens,
+        subagent_api_cache_read_tokens,
+        subagent_api_output_tokens,
+        subagent_estimated_cost_usd,
+        parent_rollups,
+    }
 }
 
 /// Analyzes up to `max_sessions` candidate transcripts and aggregates machine-wide vitals and FinOps spend.
@@ -411,6 +616,7 @@ pub fn analyze_candidates(candidates: &[SessionCandidate], max_sessions: usize) 
         .map(|idx| entries[idx].to_highlight())
         .collect();
 
+    let subagent_rollup = build_subagent_rollup(&entries);
     let elapsed_ms = start_time.elapsed().as_secs_f64() * 1000.0;
 
     FleetReport {
@@ -436,6 +642,7 @@ pub fn analyze_candidates(candidates: &[SessionCandidate], max_sessions: usize) 
         model_tier_mix,
         top_spend_sessions,
         highest_rot_sessions,
+        subagent_rollup,
     }
 }
 
@@ -551,6 +758,32 @@ mod tests {
             ],
         );
 
+        // 8. Gemini CLI (gemini-2.5-flash -> Flash / Haiku / Mini)
+        let gem_path = dir.path().join("gem-1.jsonl");
+        write_fixture(
+            &gem_path,
+            &[
+                r#"{"type":"user","displayContent":"Summarize"}"#,
+                r#"{"type":"gemini","model":"gemini-2.5-flash","content":"Summary","tokens":{"input":100000,"output":20000,"cached":100000}}"#,
+            ],
+        );
+
+        // 9. Zed AI (claude-3-5-sonnet -> Sonnet / Argon / 4o)
+        let zed_path = dir.path().join("zed-1.json");
+        std::fs::write(
+            &zed_path,
+            r#"{"id":"zed-1","model":{"model":"claude-3-5-sonnet"},"messages":[{"role":"user","segments":[{"type":"text","text":"Check"}]},{"role":"assistant","segments":[{"type":"text","text":"Ok"}],"usage":{"input_tokens":100000,"output_tokens":10000}}]}"#,
+        )
+        .unwrap();
+
+        // 10. OpenCode (gpt-4o-mini -> Flash / Haiku / Mini)
+        let oc_path = dir.path().join("oc-1.json");
+        std::fs::write(
+            &oc_path,
+            r#"{"id":"oc-1","modelID":"gpt-4o-mini","tokens":{"input":100000,"output":10000,"cache":{"read":100000}},"messages":[{"role":"user","content":"Go"},{"role":"assistant","content":"Done"}]}"#,
+        )
+        .unwrap();
+
         let candidates = vec![
             candidate(ag_path, "Antigravity"),
             candidate(cc_path, "Claude Code"),
@@ -559,14 +792,17 @@ mod tests {
             candidate(windsurf_path, "Windsurf"),
             candidate(cline_path, "Cline"),
             candidate(ag_ide_path, "Antigravity IDE"),
+            candidate(gem_path, "Gemini CLI"),
+            candidate(zed_path, "Zed AI"),
+            candidate(oc_path, "OpenCode"),
         ];
 
         let report = analyze_candidates(&candidates, DEFAULT_MAX_FLEET_SESSIONS);
 
-        assert_eq!(report.total_sessions_discovered, 7);
-        assert_eq!(report.sessions_analyzed, 7);
+        assert_eq!(report.total_sessions_discovered, 10);
+        assert_eq!(report.sessions_analyzed, 10);
         assert_eq!(report.skipped_sessions, 0);
-        assert_eq!(report.harnesses_discovered.len(), 7);
+        assert_eq!(report.harnesses_discovered.len(), 10);
         assert!(report.harnesses_missing.is_empty());
         assert_eq!(report.loop_lock_sessions, 1);
         assert_eq!(report.max_rot_session_id.as_deref(), Some("cc-1"));
@@ -577,28 +813,25 @@ mod tests {
             + report.conditions.fit
             + report.conditions.fair
             + report.conditions.fatigued;
-        assert_eq!(total_conditions, 7);
+        assert_eq!(total_conditions, 10);
         assert!(report.conditions.fit >= 1);
         assert!(report.conditions.elite >= 1);
 
-        // Verify cumulative tokens across all 7 sessions:
-        // input: 1_000_000 + 500_000 + 1_000_000 + 100_000 + 0 + 500_000 + 200_000 = 3_300_000
-        // cache_read: 1_000_000
-        // output: 100_000 + 200_000 + 1_000_000 + 100_000 + 0 + 100_000 + 50_000 = 1_550_000
-        assert_eq!(report.api_input_tokens, 3_300_000);
-        assert_eq!(report.api_cache_read_tokens, 1_000_000);
-        assert_eq!(report.api_output_tokens, 1_550_000);
+        // Verify cumulative tokens across all 10 sessions:
+        // input: 3_300_000 + 100_000 + 100_000 + 100_000 = 3_600_000
+        // cache_read: 1_000_000 + 100_000 + 0 + 100_000 = 1_200_000
+        // output: 1_550_000 + 20_000 + 10_000 + 10_000 = 1_590_000
+        assert_eq!(report.api_input_tokens, 3_600_000);
+        assert_eq!(report.api_cache_read_tokens, 1_200_000);
+        assert_eq!(report.api_output_tokens, 1_590_000);
 
         // Expected USD:
-        // ag-1 (Carbon/Pro): 1M*2.50 + 0.1M*15 = 4.00
-        // cc-1 (Sonnet): 0.5M*3.00 + 1M*0.30 + 0.2M*15.00 = 1.50 + 0.30 + 3.00 = 4.80
-        // codex-1 (FlashMini): 1M*0.30 + 1M*2.50 = 2.80
-        // cursor-1 (Opus): 0.1M*15.00 + 0.1M*75.00 = 1.50 + 7.50 = 9.00
-        // windsurf-1 (Unspecified): 0.0
-        // cline-1 (FlashMini): 0.5M*0.30 + 0.1M*2.50 = 0.15 + 0.25 = 0.40
-        // ag-ide-1 (Carbon/Pro): 0.2M*2.50 + 0.05M*15.00 = 0.50 + 0.75 = 1.25
-        // Total = 22.25
-        assert!((report.total_estimated_cost_usd - 22.25).abs() < 1e-6);
+        // previous 7 = 22.25
+        // gem-1 (FlashMini): 0.1M*0.30 + 0.1M*0.03 + 0.02M*2.50 = 0.03 + 0.003 + 0.05 = 0.083
+        // zed-1 (Sonnet): 0.1M*3.00 + 0.01M*15.00 = 0.30 + 0.15 = 0.45
+        // oc-1 (FlashMini): 0.1M*0.30 + 0.1M*0.03 + 0.01M*2.50 = 0.03 + 0.003 + 0.025 = 0.058
+        // Total = 22.25 + 0.083 + 0.45 + 0.058 = 22.841
+        assert!((report.total_estimated_cost_usd - 22.841).abs() < 1e-6);
 
         // Verify deterministic model_tier_mix ordering:
         // FlashMini, SonnetArgon, CarbonPro, OpusO1, Unspecified
@@ -617,7 +850,8 @@ mod tests {
                 "Unspecified (Default)",
             ]
         );
-        assert_eq!(report.model_tier_mix[0].sessions, 2);
+        assert_eq!(report.model_tier_mix[0].sessions, 4);
+        assert_eq!(report.model_tier_mix[1].sessions, 2);
         assert_eq!(report.model_tier_mix[2].sessions, 2);
 
         // Verify top_spend_sessions capped at 5 and sorted descending
@@ -679,7 +913,7 @@ mod tests {
         assert_eq!(report.sessions_analyzed, 0);
         assert_eq!(report.skipped_sessions, 0);
         assert!(report.harnesses_discovered.is_empty());
-        assert_eq!(report.harnesses_missing.len(), 7);
+        assert_eq!(report.harnesses_missing.len(), 10);
         assert_eq!(report.conditions, ConditionDistribution::default());
         assert_eq!(report.avg_rot_index, 0.0);
         assert_eq!(report.max_rot_index, 0.0);
@@ -690,5 +924,88 @@ mod tests {
         assert!(report.model_tier_mix.is_empty());
         assert!(report.top_spend_sessions.is_empty());
         assert!(report.highest_rot_sessions.is_empty());
+        assert_eq!(report.subagent_rollup.parent_sessions_with_subagents, 0);
+        assert_eq!(report.subagent_rollup.total_subagent_sessions, 0);
+        assert_eq!(report.subagent_rollup.orphan_subagent_sessions, 0);
+        assert!(report.subagent_rollup.parent_rollups.is_empty());
+    }
+
+    #[test]
+    fn attributes_linked_and_orphan_subagents_with_dedup_and_caps() {
+        let dir = TempDir::new().unwrap();
+
+        // Parent (Antigravity): cost = $2.50 + $1.50 = $4.00; declares child-1 via GENERIC
+        let parent_path = dir
+            .path()
+            .join("parent-ag-1/.system_generated/logs/transcript.jsonl");
+        write_fixture(
+            &parent_path,
+            &[
+                r#"{"source":"USER","type":"USER_INPUT","content":"Orchestrate"}"#,
+                r#"{"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-2.5-pro","input_tokens":1000000,"output_tokens":100000,"tool_calls":[{"name":"invoke_subagent","args":{"Role":"Worker"}}]}"#,
+                r#"{"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"child-ag-1\"}"}"#,
+            ],
+        );
+
+        // Child 1 (Antigravity): linked BOTH by parent's child_session_ids AND own <SYSTEM_MESSAGE> sender=
+        // Must be deduplicated and counted only once! Cost = 1M * 0.30 = $0.30
+        let child_1_path = dir
+            .path()
+            .join("child-ag-1/.system_generated/logs/transcript.jsonl");
+        write_fixture(
+            &child_1_path,
+            &[
+                r#"{"source":"SYSTEM","type":"USER_INPUT","content":"<SYSTEM_MESSAGE>\n[Message] sender=parent-ag-1 content=work"}"#,
+                r#"{"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-2.5-flash","input_tokens":1000000,"output_tokens":0}"#,
+            ],
+        );
+
+        // Child 2 (Claude Code subagent via path): parent = parent-ag-1 via JSON parent_session_id,
+        // cost = 1M * 3.00 = $3.00
+        let child_2_path = dir.path().join("parent-ag-1/subagents/agent-cc-sub2.jsonl");
+        write_fixture(
+            &child_2_path,
+            &[
+                r#"{"type":"user","message":{"role":"user","content":"Help"}}"#,
+                r#"{"type":"assistant","message":{"role":"assistant","model":"claude-3-5-sonnet","usage":{"input_tokens":1000000,"output_tokens":0},"content":"ok"}}"#,
+            ],
+        );
+
+        // Orphan subagent (OpenCode): parentID not present in candidates, cost = 1M * 0.30 = $0.30
+        let orphan_path = dir.path().join("ses_orphan_1.json");
+        std::fs::write(
+            &orphan_path,
+            r#"{"id":"ses_orphan_1","parentID":"ses_missing_parent","modelID":"gemini-2.5-flash","tokens":{"input":1000000,"output":0},"messages":[{"role":"user","content":"hi"}]}"#,
+        )
+        .unwrap();
+
+        let candidates = vec![
+            candidate(parent_path, "Antigravity"),
+            candidate(child_1_path, "Antigravity"),
+            candidate(child_2_path, "Claude Code"),
+            candidate(orphan_path, "OpenCode"),
+        ];
+
+        let report = analyze_candidates(&candidates, DEFAULT_MAX_FLEET_SESSIONS);
+        let rollup = &report.subagent_rollup;
+
+        assert_eq!(rollup.parent_sessions_with_subagents, 1);
+        assert_eq!(rollup.total_subagent_sessions, 3);
+        assert_eq!(rollup.orphan_subagent_sessions, 1);
+        assert_eq!(rollup.subagent_api_input_tokens, 3_000_000);
+        // 0.30 + 3.00 + 0.30 = 3.60
+        assert!((rollup.subagent_estimated_cost_usd - 3.60).abs() < 1e-6);
+
+        assert_eq!(rollup.parent_rollups.len(), 1);
+        let pr = &rollup.parent_rollups[0];
+        assert_eq!(pr.parent_session_id, "parent-ag-1");
+        assert_eq!(pr.subagent_count, 2);
+        assert!((pr.parent_cost_usd - 4.00).abs() < 1e-6);
+        assert!((pr.subagent_cost_usd - 3.30).abs() < 1e-6);
+        assert!((pr.combined_cost_usd - 7.30).abs() < 1e-6);
+        assert_eq!(pr.children.len(), 2);
+        // Sorted by estimated_cost_usd desc
+        assert_eq!(pr.children[0].session_id, "agent-cc-sub2");
+        assert_eq!(pr.children[1].session_id, "child-ag-1");
     }
 }

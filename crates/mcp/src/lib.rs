@@ -132,13 +132,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "checkin",
-            "description": "Step 1: Parse transcripts and diagnose context rot, or list discovered sessions across Antigravity, Antigravity IDE, Claude Code, Codex CLI, Cursor, Windsurf, and Cline.",
+            "description": "Step 1: Parse transcripts and diagnose context rot, or list discovered sessions across Antigravity, Antigravity IDE, Claude Code, Codex CLI, Cursor, Windsurf, Cline, Gemini CLI, Zed AI, and OpenCode.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "transcript": {
                         "type": "string",
-                        "description": "Optional path to a specific transcript file (.jsonl). Auto-discovers the most recent session if omitted."
+                        "description": "Optional path to a specific transcript file (.jsonl or .json). Auto-discovers the most recent session if omitted."
                     },
                     "list_sessions": {
                         "type": "boolean",
@@ -150,11 +150,11 @@ fn tool_definitions() -> Value {
                     },
                     "doctor": {
                         "type": "boolean",
-                        "description": "When true, runs the Schema Drift Doctor across all 7 discovered harnesses (or the specified transcript) to diagnose unrecognized JSONL schemas, missing token/tool telemetry, or zero-tool-call anomalies."
+                        "description": "When true, runs the Schema Drift Doctor across all 10 discovered harnesses (or the specified transcript) to diagnose unrecognized JSONL/JSON schemas, missing token/tool telemetry, or zero-tool-call anomalies."
                     },
                     "all_sessions": {
                         "type": "boolean",
-                        "description": "When true, aggregates machine-wide fleet vitals, Guest Condition distribution, Rot Index metrics, model tier mix, and cumulative API token + USD spend across all 7 discovered harnesses."
+                        "description": "When true, aggregates machine-wide fleet vitals, Guest Condition distribution, Rot Index metrics, model tier mix, subagent parent-child attribution rollups, and cumulative API token + USD spend across all 10 discovered harnesses."
                     }
                 },
                 "additionalProperties": false
@@ -172,7 +172,7 @@ fn tool_definitions() -> Value {
                     },
                     "all_sessions": {
                         "type": "boolean",
-                        "description": "When true, scans all discovered sessions across Antigravity, Antigravity IDE, Claude Code, Codex CLI, Cursor, Windsurf, and Cline for leaked secrets."
+                        "description": "When true, scans all discovered sessions across Antigravity, Antigravity IDE, Claude Code, Codex CLI, Cursor, Windsurf, Cline, Gemini CLI, Zed AI, and OpenCode for leaked secrets."
                     },
                     "workspace_dir": {
                         "type": "string",
@@ -812,6 +812,9 @@ mod tests {
         assert!(fleet_json["top_spend_sessions"].is_array());
         assert!(fleet_json["highest_rot_sessions"].is_array());
         assert!(fleet_json["total_estimated_cost_usd"].is_f64());
+        assert!(fleet_json["subagent_rollup"].is_object());
+        assert!(fleet_json["subagent_rollup"]["total_subagent_sessions"].is_u64());
+        assert!(fleet_json["subagent_rollup"]["parent_rollups"].is_array());
 
         let conflict_req = json!({
             "jsonrpc": "2.0",

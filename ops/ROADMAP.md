@@ -46,7 +46,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
   - Add `--json` output to `ooo detox` (including `--all --json` fleet credential posture reporting) for CI/automation parity with `ooo checkin --json`, and add `--pre-commit` support to `ooo hook install` / `uninstall` / `status` / `check` to block staged credential leaks before commits are created.
 - [x] **D2. Custom Secret Pattern Rules (`.agent-ooo/rules.toml`) (`Cycle 14`):**
   - Allow teams to configure bounded custom regex and fast-path prefix detectors (such as internal API key prefixes, Slack `xoxb-` tokens, or Stripe `rk_live_` keys) in `.agent-ooo/rules.toml` for `sanitizer.rs` and `gate.rs` with zero unbounded allocations.
-- [ ] **D3. Multi-Harness Discovery Expansion (Gemini CLI, Zed AI, OpenCode) & Subagent Rollup:**
+- [x] **D3. Multi-Harness Discovery Expansion (Gemini CLI, Zed AI, OpenCode) & Subagent Rollup (`Cycle 15`):**
   - Expand `checkin::discovery` and `parser.rs` to auto-discover Gemini CLI (`~/.gemini/tmp`), Zed AI, and OpenCode session transcripts (`10` harnesses total) plus parent-child subagent attribution in `ooo checkin --all`.
 - [ ] **D4. Automated Crates.io & MCP Registry Publish Gate (`release.yml`):**
   - Add `cargo package --locked` verification to CI and tag-gated crates.io / MCP Registry (`mcp-publisher`) publication jobs in `.github/workflows/release.yml` when registry credentials are configured.

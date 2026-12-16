@@ -336,6 +336,8 @@ mod tests {
         let receipt = TriageReceipt {
             session_id: "session-elite-103bff8e".to_string(),
             transcript_path: "/tmp/transcript.jsonl".to_string(),
+            parent_session_id: None,
+            child_session_ids: Vec::new(),
             total_input_tokens: 18_000,
             loop_lock_detected: false,
             repetition_count: 1,
@@ -403,6 +405,8 @@ mod tests {
                 "very-long-session-identifier-that-exceeds-the-card-value-column-width-easily-1234567890"
                     .to_string(),
             transcript_path: "/tmp/fatigued.jsonl".to_string(),
+            parent_session_id: None,
+            child_session_ids: Vec::new(),
             total_input_tokens: 500_000,
             loop_lock_detected: true,
             repetition_count: 6,

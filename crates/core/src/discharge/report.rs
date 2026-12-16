@@ -254,6 +254,8 @@ mod tests {
         let triage = TriageReceipt {
             session_id: "sess-wellness-1".to_string(),
             transcript_path: "/tmp/transcript.jsonl".to_string(),
+            parent_session_id: None,
+            child_session_ids: Vec::new(),
             total_input_tokens: 48_000,
             loop_lock_detected: false,
             repetition_count: 1,

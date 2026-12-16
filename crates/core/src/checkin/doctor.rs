@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
-pub const SUPPORTED_HARNESSES: [&str; 7] = [
+pub const SUPPORTED_HARNESSES: [&str; 10] = [
     "Antigravity",
     "Antigravity IDE",
     "Claude Code",
@@ -12,6 +12,9 @@ pub const SUPPORTED_HARNESSES: [&str; 7] = [
     "Codex CLI",
     "Windsurf",
     "Cline",
+    "Gemini CLI",
+    "Zed AI",
+    "OpenCode",
 ];
 
 pub const DEFAULT_MAX_DOCTOR_SESSIONS: usize = 200;
@@ -642,12 +645,75 @@ mod tests {
                 "Antigravity IDE".to_string(),
                 "Codex CLI".to_string(),
                 "Windsurf".to_string(),
-                "Cline".to_string()
+                "Cline".to_string(),
+                "Gemini CLI".to_string(),
+                "Zed AI".to_string(),
+                "OpenCode".to_string()
             ]
         );
         assert_eq!(report.harness_summaries.len(), 3);
         assert_eq!(report.harness_summaries[0].status, DoctorSeverity::Pass);
         assert_eq!(report.harness_summaries[1].status, DoctorSeverity::Warn);
         assert_eq!(report.harness_summaries[2].status, DoctorSeverity::Fail);
+    }
+
+    #[test]
+    fn gemini_cli_zed_ai_and_opencode_transcripts_pass_doctor() {
+        let dir = TempDir::new().unwrap();
+
+        let gem_path = dir.path().join("session-gem.jsonl");
+        std::fs::write(
+            &gem_path,
+            concat!(
+                r#"{"type":"session_metadata","sessionId":"gem-1","model":"gemini-2.5-pro"}"#,
+                "\n",
+                r#"{"type":"user","displayContent":"Inspect"}"#,
+                "\n",
+                r#"{"type":"gemini","model":"gemini-2.5-pro","content":"Done","toolCalls":[{"name":"read_file","args":{"path":"a.rs"}}],"tokens":{"input":100,"output":20}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let zed_path = dir.path().join("zed.json");
+        std::fs::write(
+            &zed_path,
+            r#"{"id":"zed-1","model":{"model":"claude-3-5-sonnet"},"messages":[{"role":"user","segments":[{"type":"text","text":"Run"}]},{"role":"assistant","segments":[{"type":"text","text":"Ok"}],"tool_uses":[{"name":"bash","input":{"cmd":"ls"}}],"usage":{"input_tokens":100,"output_tokens":20}}]}"#,
+        )
+        .unwrap();
+
+        let oc_path = dir.path().join("ses_oc.json");
+        std::fs::write(
+            &oc_path,
+            r#"{"id":"ses_oc","modelID":"gpt-4o-mini","tokens":{"input":100,"output":20},"messages":[{"role":"user","content":"Check"},{"role":"assistant","content":"Ok","tool_calls":[{"name":"read","args":{"file":"x"}}]}]}"#,
+        )
+        .unwrap();
+
+        let candidates = vec![
+            SessionCandidate {
+                path: gem_path,
+                modified: SystemTime::now(),
+                agent_type: "Gemini CLI".to_string(),
+                size_bytes: 100,
+            },
+            SessionCandidate {
+                path: zed_path,
+                modified: SystemTime::now(),
+                agent_type: "Zed AI".to_string(),
+                size_bytes: 100,
+            },
+            SessionCandidate {
+                path: oc_path,
+                modified: SystemTime::now(),
+                agent_type: "OpenCode".to_string(),
+                size_bytes: 100,
+            },
+        ];
+
+        let report = diagnose_candidates(&candidates, 200);
+        assert_eq!(report.overall_status, DoctorSeverity::Pass);
+        assert_eq!(report.pass_count, 3);
+        assert_eq!(report.harnesses_discovered.len(), 3);
+        assert_eq!(report.harnesses_missing.len(), 7);
     }
 }

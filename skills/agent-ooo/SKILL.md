@@ -21,12 +21,12 @@ Run `ooo checkin` (or MCP `checkin`) when:
 * You want to audit tool call cadence, tool error rates, and API spend ledger without modifying any state.
 
 What it returns:
-* **Session ID and harness detection:** Identifies the active session and host harness across Antigravity, Claude Code, Cursor, Codex CLI, Windsurf, or Cline.
+* **Session ID and harness detection:** Identifies the active session, parent/child subagent links, and host harness across Antigravity, Antigravity IDE, Claude Code, Cursor, Codex CLI, Windsurf, Cline, Gemini CLI, Zed AI, and OpenCode.
 * **Guest condition and rot index:** Computes a multi-factor degradation score from 0.0 to 10.0 across 4 wellness tiers (`Elite`, `Fit`, `Fair`, `Fatigued`).
 * **Cognitive loop lock detection:** Flags identical consecutive `(tool_name, arguments)` intent signatures repeating 3 or more times.
 * **Token and spend ledger:** Reports exact API input, cache read, and output tokens alongside an estimated session cost in USD.
-* **Fleet vitals and FinOps rollup (`--all` / MCP `all_sessions: true`):** Aggregates machine-wide Guest Condition distribution, average/max Rot Index, loop lock counts, harness breakdown, model tier mix, top spend sessions, highest rot sessions, and cumulative API token + USD spend across all 7 harnesses (pass `--json` on the CLI for machine-readable output).
-* **Schema Drift Doctor (`--doctor` / MCP `doctor: true`):** Audits transcript parsing coverage across all 7 harnesses (or a single transcript) to diagnose unrecognized JSONL schemas, suspected unrecognized tool keys, malformed lines, or missing token/model telemetry.
+* **Fleet vitals and FinOps rollup (`--all` / MCP `all_sessions: true`):** Aggregates machine-wide Guest Condition distribution, average/max Rot Index, loop lock counts, harness breakdown, model tier mix, parent-child subagent attribution rollups, top spend sessions, highest rot sessions, and cumulative API token + USD spend across all 10 harnesses (pass `--json` on the CLI for machine-readable output).
+* **Schema Drift Doctor (`--doctor` / MCP `doctor: true`):** Audits transcript parsing coverage across all 10 harnesses (or a single transcript) to diagnose unrecognized JSONL/JSON schemas, suspected unrecognized tool keys, malformed lines, or missing token/model telemetry.
 
 ```bash
 # Triage the most recent active session
@@ -38,11 +38,11 @@ ooo checkin --json
 # Render a compact, screenshot-ready ANSI terminal vitals card
 ooo checkin --card
 
-# Machine-wide fleet vitals and token FinOps rollup across all 7 harnesses
+# Machine-wide fleet vitals, subagent attribution, and token FinOps rollup across all 10 harnesses
 ooo checkin --all
 ooo checkin --all --json
 
-# Run Schema Drift Doctor across all 7 harnesses (or a single transcript)
+# Run Schema Drift Doctor across all 10 harnesses (or a single transcript)
 ooo checkin --doctor
 ooo checkin /path/to/transcript.jsonl --doctor
 
@@ -66,7 +66,7 @@ What it executes:
 * **Secret sanitization:** Masks Anthropic, OpenAI, Google (`AIza`, `AQ.`), GitHub, AWS, JWT (including decoded `role` claims), Bearer, PEM keys, and optional workspace-defined custom rules in `.agent-ooo/rules.toml` (prefix-only or bounded regex rules, max 64 rules / 64 KB). Credentials are masked as `prefix...suffix` and deduplicated with Blake3 digests so raw secrets are never echoed into context.
 * **Syntactic cleanse:** Strips ANSI escape sequences and normalizes whitespace in constant memory.
 * **CAS spillover:** Offloads payloads over 512 KB into `.agent-ooo/spillover/<blake3>.bin` and records recall handles in `LossManifest`.
-* **Machine-wide audit:** Scans every discovered session on the host across all 7 supported agent harnesses when `--all` is supplied.
+* **Machine-wide audit:** Scans every discovered session on the host across all 10 supported agent harnesses when `--all` is supplied.
 * **Safe in-place scrubbing:** When `--redact-in-place` is passed, streams each target file (including sibling `transcript_full.jsonl` files) line by line into a same-directory temp file, redacts secrets without altering clean lines or stripping ANSI sequences, optionally writes and `blake3`-verifies a `.bak` copy (`--backup`) without clobbering existing backups, and atomically replaces the target file.
 * **Machine-readable JSON (`--json`):** Emits structured JSON reports without the ASCII banner across single-session (`DetoxJsonReport`), fleet (`--all --json`, `DetoxFleetReport`), and in-place (`--redact-in-place --json`, `DetoxInPlaceReport`) modes.
 

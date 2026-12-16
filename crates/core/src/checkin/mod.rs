@@ -57,6 +57,10 @@ pub struct AgentVitals {
 pub struct TriageReceipt {
     pub session_id: String,
     pub transcript_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_session_ids: Vec<String>,
     pub total_input_tokens: usize,
     pub loop_lock_detected: bool,
     pub repetition_count: usize,
