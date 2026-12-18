@@ -201,3 +201,247 @@ jobs:
           git add Formula/agent-ooo.rb
           git commit -m "chore: auto-update Homebrew formula for ${GITHUB_REF_NAME}" || echo "No changes to commit"
           git push origin main
+
+  publish-crates:
+    name: Publish crates to crates.io
+    needs: create-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check crates.io registry token
+        id: auth
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::CARGO_REGISTRY_TOKEN is not configured; skipping crates.io publish."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.auth.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Install Cap'n Proto
+        if: steps.auth.outputs.configured == 'true'
+        run: sudo apt-get update && sudo apt-get install -y capnproto
+
+      - name: Install Rust toolchain
+        if: steps.auth.outputs.configured == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache dependencies
+        if: steps.auth.outputs.configured == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches workspace and server.json versions
+        if: steps.auth.outputs.configured == 'true'
+        env:
+          TAG_REF: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${TAG_REF#v}"
+          TAG_VERSION="$TAG_VERSION" python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          tag_version = os.environ["TAG_VERSION"]
+          raw_meta = subprocess.check_output(
+              ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+              text=True,
+          )
+          meta = json.loads(raw_meta)
+          versions = {pkg["name"]: pkg["version"] for pkg in meta["packages"]}
+          for crate in ("agent-ooo-core", "agent-ooo", "agent-ooo-mcp"):
+              actual = versions.get(crate)
+              assert actual == tag_version, f"{crate} version {actual!r} != tag version {tag_version!r}"
+
+          manifest = json.loads(Path("server.json").read_text(encoding="utf-8"))
+          assert manifest.get("version") == tag_version, (
+              f"server.json version {manifest.get('version')!r} != tag version {tag_version!r}"
+          )
+          pkg0_version = manifest["packages"][0]["version"]
+          assert pkg0_version == tag_version, (
+              f"server.json packages[0].version {pkg0_version!r} != tag version {tag_version!r}"
+          )
+          print(f"Verified tag version {tag_version} across workspace crates and server.json.")
+          PY
+
+      - name: Publish crates in dependency order
+        if: steps.auth.outputs.configured == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          TAG_REF: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${TAG_REF#v}"
+          USER_AGENT="agent-ooo-release (https://github.com/MRTIBBETS/agent-ooo)"
+
+          check_crate_published() {
+            local crate="$1"
+            local code
+            if ! code="$(curl -sS -o /dev/null -w "%{http_code}" \
+              -H "User-Agent: ${USER_AGENT}" \
+              "https://crates.io/api/v1/crates/${crate}/${TAG_VERSION}")"; then
+              echo "000"
+            else
+              echo "${code}"
+            fi
+          }
+
+          for crate in agent-ooo-core agent-ooo agent-ooo-mcp; do
+            status="$(check_crate_published "${crate}")"
+            if [ "${status}" = "200" ]; then
+              echo "${crate} ${TAG_VERSION} is already published on crates.io; skipping."
+              continue
+            fi
+
+            if [ "${crate}" = "agent-ooo-core" ]; then
+              cargo publish -p "${crate}" --locked
+              ready=false
+              for attempt in $(seq 1 12); do
+                poll_status="$(check_crate_published "agent-ooo-core")"
+                if [ "${poll_status}" = "200" ]; then
+                  ready=true
+                  break
+                fi
+                echo "Waiting for agent-ooo-core ${TAG_VERSION} index propagation (attempt ${attempt}/12, HTTP ${poll_status})..."
+                sleep 10
+              done
+              if [ "${ready}" != "true" ]; then
+                echo "::error::Timed out waiting for agent-ooo-core ${TAG_VERSION} to become visible on crates.io."
+                exit 1
+              fi
+            else
+              published=false
+              for attempt in $(seq 1 5); do
+                if cargo publish -p "${crate}" --locked; then
+                  published=true
+                  break
+                fi
+                if [ "${attempt}" -lt 5 ]; then
+                  echo "cargo publish -p ${crate} failed (attempt ${attempt}/5); retrying in 15s..."
+                  sleep 15
+                fi
+              done
+              if [ "${published}" != "true" ]; then
+                echo "::error::Failed to publish ${crate} ${TAG_VERSION} after 5 attempts."
+                exit 1
+              fi
+            fi
+          done
+
+  publish-mcp-registry:
+    name: Publish to MCP Registry
+    needs: [create-release, publish-crates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Evaluate MCP Registry publish gate
+        id: gate
+        env:
+          MCP_REGISTRY_PUBLISH: ${{ vars.MCP_REGISTRY_PUBLISH }}
+          MCP_REGISTRY_TOKEN: ${{ secrets.MCP_REGISTRY_TOKEN }}
+          TAG_VERSION: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${TAG_VERSION#v}"
+
+          if [ "${MCP_REGISTRY_PUBLISH:-}" = "false" ]; then
+            echo "::notice::MCP_REGISTRY_PUBLISH is false; skipping MCP Registry publish."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! http_code="$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "User-Agent: agent-ooo-release (https://github.com/MRTIBBETS/agent-ooo)" \
+            "https://crates.io/api/v1/crates/agent-ooo-mcp/${TAG_VERSION}")"; then
+            http_code="000"
+          fi
+          if [ "${http_code}" != "200" ]; then
+            echo "::notice::agent-ooo-mcp ${TAG_VERSION} is not yet published on crates.io; skipping MCP Registry publish."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          TAG_VERSION="$TAG_VERSION" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          tag_version = os.environ["TAG_VERSION"]
+          manifest = json.loads(Path("server.json").read_text(encoding="utf-8"))
+          assert manifest.get("version") == tag_version, (
+              f"server.json version {manifest.get('version')!r} != tag version {tag_version!r}"
+          )
+          pkg0_version = manifest["packages"][0]["version"]
+          assert pkg0_version == tag_version, (
+              f"server.json packages[0].version {pkg0_version!r} != tag version {tag_version!r}"
+          )
+          PY
+
+          repo_lower="$(printf '%s' "${GITHUB_REPOSITORY:-}" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "${MCP_REGISTRY_TOKEN:-}" ] || { [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ "${repo_lower}" = "mrtibbets/agent-ooo" ]; }; then
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::MCP Registry credentials/OIDC unavailable; skipping MCP Registry publish."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+      - name: Install cosign
+        if: steps.gate.outputs.should_publish == 'true'
+        uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Download and verify mcp-publisher
+        if: steps.gate.outputs.should_publish == 'true'
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.37
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "${archive}" "${base_url}/${archive}"
+          curl -fsSL -o "${archive}.sigstore.json" "${base_url}/${archive}.sigstore.json"
+          cosign verify-blob \
+            --bundle "${archive}.sigstore.json" \
+            --certificate-identity-regexp "https://github.com/modelcontextprotocol/registry/.github/workflows/.+" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "${archive}"
+          tar -xzf "${archive}" mcp-publisher
+          chmod +x mcp-publisher
+
+      - name: Validate server.json
+        if: steps.gate.outputs.should_publish == 'true'
+        run: ./mcp-publisher validate server.json
+
+      - name: Authenticate with MCP Registry
+        if: steps.gate.outputs.should_publish == 'true'
+        env:
+          MCP_REGISTRY_TOKEN: ${{ secrets.MCP_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${MCP_REGISTRY_TOKEN:-}" ]; then
+            ./mcp-publisher login github --token "${MCP_REGISTRY_TOKEN}"
+          else
+            ./mcp-publisher login github-oidc
+          fi
+
+      - name: Publish to MCP Registry
+        if: steps.gate.outputs.should_publish == 'true'
+        run: ./mcp-publisher publish server.json

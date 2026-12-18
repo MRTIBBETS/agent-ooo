@@ -2507,6 +2507,52 @@ mod tests {
     }
 
     #[test]
+    fn test_ci_and_release_publish_gates_configured() {
+        let root = repo_root();
+        let ci_yml =
+            std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+        let release_yml = std::fs::read_to_string(root.join(".github/workflows/release.yml"))
+            .expect("read release.yml");
+
+        for expected in [
+            "cargo package -p agent-ooo-core --locked",
+            "cargo package --list -p agent-ooo --locked",
+            "cargo package --list -p agent-ooo-mcp --locked",
+        ] {
+            assert!(
+                ci_yml.contains(expected),
+                "ci.yml missing crate packaging verification `{}`",
+                expected
+            );
+        }
+
+        for expected in [
+            "publish-crates:",
+            "needs: create-release",
+            "CARGO_REGISTRY_TOKEN",
+            "cargo publish -p",
+            "--locked",
+            "agent-ooo-core",
+            "agent-ooo",
+            "agent-ooo-mcp",
+            "publish-mcp-registry:",
+            "needs: [create-release, publish-crates]",
+            "id-token: write",
+            "mcp-publisher",
+            "cosign verify-blob",
+            "mcp-publisher validate server.json",
+            "mcp-publisher login github-oidc",
+            "mcp-publisher publish server.json",
+        ] {
+            assert!(
+                release_yml.contains(expected),
+                "release.yml missing publish gate requirement `{}`",
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn test_workspace_release_version_consistency() {
         let root = repo_root();
         let cargo_toml_path = root.join("Cargo.toml");

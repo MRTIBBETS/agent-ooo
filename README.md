@@ -184,6 +184,8 @@ Add `agent-ooo-mcp` to your MCP client configuration (such as Antigravity, Claud
 The repository root includes an official Model Context Protocol Registry manifest ([`server.json`](server.json)) describing the `agent-ooo-mcp` Cargo package (`stdio` transport via `https://crates.io`):
 
 - MCP Registry name: `mcp-name: io.github.MRTIBBETS/agent-ooo`
+- CI packaging verification (`.github/workflows/ci.yml`): runs `cargo package -p agent-ooo-core --locked` plus `cargo package --list --locked` checks for `agent-ooo` and `agent-ooo-mcp` on every push and pull request.
+- Tag-gated release publication (`.github/workflows/release.yml`): on `v*.*.*` tags, `publish-crates` verifies tag/manifest versions and publishes `agent-ooo-core`, `agent-ooo`, and `agent-ooo-mcp` in dependency order when `CARGO_REGISTRY_TOKEN` is configured; `publish-mcp-registry` then verifies `agent-ooo-mcp` availability on crates.io and `server.json` version consistency before validating and publishing with cosign-verified `mcp-publisher` via GitHub OIDC (or `MCP_REGISTRY_TOKEN`, unless `vars.MCP_REGISTRY_PUBLISH` is `"false"`).
 
 ### Treatment menu (MCP tools)
 

@@ -48,7 +48,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
   - Allow teams to configure bounded custom regex and fast-path prefix detectors (such as internal API key prefixes, Slack `xoxb-` tokens, or Stripe `rk_live_` keys) in `.agent-ooo/rules.toml` for `sanitizer.rs` and `gate.rs` with zero unbounded allocations.
 - [x] **D3. Multi-Harness Discovery Expansion (Gemini CLI, Zed AI, OpenCode) & Subagent Rollup (`Cycle 15`):**
   - Expand `checkin::discovery` and `parser.rs` to auto-discover Gemini CLI (`~/.gemini/tmp`), Zed AI, and OpenCode session transcripts (`10` harnesses total) plus parent-child subagent attribution in `ooo checkin --all`.
-- [ ] **D4. Automated Crates.io & MCP Registry Publish Gate (`release.yml`):**
+- [x] **D4. Automated Crates.io & MCP Registry Publish Gate (`release.yml`) (`Cycle 16`):**
   - Add `cargo package --locked` verification to CI and tag-gated crates.io / MCP Registry (`mcp-publisher`) publication jobs in `.github/workflows/release.yml` when registry credentials are configured.
 - [ ] **D5. Release Cut `v0.5.0`:**
   - Bump workspace version (plus `agent-ooo-core` in `[workspace.dependencies]` and `server.json`) to `0.5.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.5.0]`, verify release benchmarks, push `chore(release): v0.5.0` to `origin/main`, and publish tag `refs/tags/v0.5.0`.

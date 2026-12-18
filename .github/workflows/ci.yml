@@ -45,6 +45,14 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --locked
 
+      - name: Verify crate packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo package -p agent-ooo-core --locked
+          cargo package --list -p agent-ooo --locked
+          cargo package --list -p agent-ooo-mcp --locked
+
       - name: Check install.sh POSIX syntax
         run: sh -n install.sh
 
