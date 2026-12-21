@@ -1,24 +1,24 @@
 class AgentOoo < Formula
   desc "Spa retreats for your AI. Reset, refresh, relax."
   homepage "https://github.com/mrtibbets/agent-ooo"
-  version "0.4.0"
+  version "0.5.0"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.4.0/agent-ooo-aarch64-apple-darwin.tar.gz"
-      sha256 "97f51dfbde0bc489ec1afa4d3220747069d910bb7399a3e0f165bf2d16f210e1"
+      url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.5.0/agent-ooo-aarch64-apple-darwin.tar.gz"
+      sha256 "6851bd3942da6a19747a2bf5ff16f35ed686ec9e4dc7c72c4d3f2c6ee930b512"
     end
   end
 
   on_linux do
     if Hardware::CPU.intel?
-      url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.4.0/agent-ooo-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "c6fc22d571a4c163919acc97ac937011c726f5db9bc3e3202ca8fd4f0ebbbca8"
+      url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.5.0/agent-ooo-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "89171e0ceef67f0c7847de6743e2d279dd1de8101e772643ec271f09a4471849"
     end
     if Hardware::CPU.arm?
-      url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.4.0/agent-ooo-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "bb0ff3a26ad1a2f0d07064e7ab67de4a873a730a29601b884bf4fb0f504bdb61"
+      url "https://github.com/mrtibbets/agent-ooo/releases/download/v0.5.0/agent-ooo-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "9b68a9c226224f930a9be927f71bb1cd0bfb1a4b23227b1b4474488d4f7095db"
     end
   end
 
