@@ -2583,6 +2583,51 @@ mod tests {
             "CHANGELOG.md should contain release section `{}`",
             expected_heading
         );
+
+        let server_json_path = root.join("server.json");
+        if server_json_path.exists() {
+            let server_raw = std::fs::read_to_string(&server_json_path).expect("read server.json");
+            let server_json: serde_json::Value =
+                serde_json::from_str(&server_raw).expect("parse server.json");
+            assert_eq!(
+                server_json.get("version").and_then(|v| v.as_str()),
+                Some(pkg_version),
+                "server.json top-level version should match CARGO_PKG_VERSION"
+            );
+            let pkg0_version = server_json
+                .get("packages")
+                .and_then(|p| p.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|pkg| pkg.get("version"))
+                .and_then(|v| v.as_str());
+            assert_eq!(
+                pkg0_version,
+                Some(pkg_version),
+                "server.json packages[0].version should match CARGO_PKG_VERSION"
+            );
+        }
+
+        let expected_action_pin = format!("mrtibbets/agent-ooo@v{}", pkg_version);
+        let readme_path = root.join("README.md");
+        if readme_path.exists() {
+            let readme = std::fs::read_to_string(&readme_path).expect("read README.md");
+            assert!(
+                readme.contains(&expected_action_pin),
+                "README.md should contain CI action pin `{}`",
+                expected_action_pin
+            );
+        }
+
+        let skill_path = root.join("skills/agent-ooo/SKILL.md");
+        if skill_path.exists() {
+            let skill_md =
+                std::fs::read_to_string(&skill_path).expect("read skills/agent-ooo/SKILL.md");
+            assert!(
+                skill_md.contains(&expected_action_pin),
+                "skills/agent-ooo/SKILL.md should contain CI action pin `{}`",
+                expected_action_pin
+            );
+        }
     }
 
     #[test]

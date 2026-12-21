@@ -50,5 +50,18 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
   - Expand `checkin::discovery` and `parser.rs` to auto-discover Gemini CLI (`~/.gemini/tmp`), Zed AI, and OpenCode session transcripts (`10` harnesses total) plus parent-child subagent attribution in `ooo checkin --all`.
 - [x] **D4. Automated Crates.io & MCP Registry Publish Gate (`release.yml`) (`Cycle 16`):**
   - Add `cargo package --locked` verification to CI and tag-gated crates.io / MCP Registry (`mcp-publisher`) publication jobs in `.github/workflows/release.yml` when registry credentials are configured.
-- [ ] **D5. Release Cut `v0.5.0`:**
+- [x] **D5. Release Cut `v0.5.0` (`Cycle 17`):**
   - Bump workspace version (plus `agent-ooo-core` in `[workspace.dependencies]` and `server.json`) to `0.5.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.5.0]`, verify release benchmarks, push `chore(release): v0.5.0` to `origin/main`, and publish tag `refs/tags/v0.5.0`.
+
+## Phase E: Registry scale, SARIF governance, & updater parity (`v0.5.x` -> `v0.6.0`)
+
+- [ ] **E1. SARIF v2.1.0 Output (`ooo detox --format sarif` & `ooo hook check --format sarif`):**
+  - Emit OASIS SARIF v2.1.0 diagnostics from `ooo detox` and `ooo hook check` for native GitHub Code Scanning / Security tab integration without breaking existing `--json` or terminal outputs.
+- [ ] **E2. Built-In Updater Multi-Binary Parity (`agent-ooo update`) & Windows Release Target:**
+  - Upgrade `agent-ooo update` to verify `.sha256` digests and atomically update `agent-ooo`, `ooo`, and `agent-ooo-mcp` together, and add `x86_64-pc-windows-msvc` release archives across CI/release workflows.
+- [ ] **E3. JSON & Split-Storage In-Place Transcript Scrubbing (`ooo detox --redact-in-place`):**
+  - Extend `scrub.rs` beyond `.jsonl` logs to safely scrub leaked credentials in `.json` and split-storage sessions (Gemini CLI, Zed AI, OpenCode) with `blake3`-verified `.bak` backups.
+- [ ] **E4. Historical Fleet Telemetry Snapshot & Regression Gate (`ooo checkin --all --trend`):**
+  - Persist compact host fleet vitals snapshots to evaluate Rot Index, loop lock, and token spend trends across sessions with configurable exit thresholds for CI/automation.
+- [ ] **E5. Release Cut `v0.6.0`:**
+  - Bump workspace and manifest versions to `0.6.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.6.0]`, verify release benchmarks and packaging, and publish tag `v0.6.0`.

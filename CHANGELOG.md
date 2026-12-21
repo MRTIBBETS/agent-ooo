@@ -8,7 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
 ### Added
+- **Cycle 17 (`D5`): Release Cut v0.5.0:**
+  - Bumped `[workspace.package]` `version`, `[workspace.dependencies]` `agent-ooo-core`, `Cargo.lock`, and `server.json` (`version` and `packages[0].version`) to `0.5.0`.
+  - Rolled Cycles 13 (`D1`) through 17 (`D5`) out of `[Unreleased]` into `[0.5.0] - 2026-12-21` in `CHANGELOG.md`.
+  - Pinned CI action examples in `README.md` and `skills/agent-ooo/SKILL.md` to `mrtibbets/agent-ooo@v0.5.0` and updated `action.yml` / `README.md` tag examples to `v0.5.0`.
+  - Strengthened `test_workspace_release_version_consistency` in `crates/cli/src/lib.rs` to assert `server.json` (`version` and `packages[0].version`) and `README.md` / `skills/agent-ooo/SKILL.md` (`mrtibbets/agent-ooo@v<CARGO_PKG_VERSION>`) match `CARGO_PKG_VERSION`, and seeded Phase E (`E1` through `E5`) in `ops/ROADMAP.md`.
+  - *Self-Review Fix:* Verified full debug and release workspace tests (`119/119` passing), coordinator release sanitizer throughput (`1044.38 MB/s` clean scan, `1698.54 MB/s` clean sanitize, `911.92 MB/s` mixed scan, `336.24 MB/s` mixed sanitize), `cargo package -p agent-ooo-core --locked --allow-dirty` (`34` files, `103.3 KiB`), `cargo package --list` checks for `agent-ooo` and `agent-ooo-mcp`, `sh -n install.sh`, `ruby -c Formula/agent-ooo.rb`, and `./target/release/ooo hook check` (`PASS`).
+  - *Context:* Authored by Antigravity Tier-2 Subagent (Flash `72e6fe47`) and reviewed by Coordinator (`f1f5a271`) using Rust 1.99.1 (`58cf8f9c3 2026-10-13`).
 - **Cycle 16 (`D4`): Automated Crates.io & MCP Registry Publish Gate (`release.yml`):**
   - Added a `Verify crate packaging` step in `.github/workflows/ci.yml` running `cargo package -p agent-ooo-core --locked` plus `cargo package --list --locked` checks for `agent-ooo` and `agent-ooo-mcp`.
   - Added the `publish-crates` job to `.github/workflows/release.yml` (`needs: create-release`), gating on `CARGO_REGISTRY_TOKEN`, validating tag versions against `cargo metadata --no-deps --format-version 1` and `server.json`, and publishing `agent-ooo-core`, `agent-ooo`, and `agent-ooo-mcp` in dependency order with crates.io API visibility polling and bounded retries.
