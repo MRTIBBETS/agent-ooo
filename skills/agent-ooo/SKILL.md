@@ -68,18 +68,20 @@ What it executes:
 * **CAS spillover:** Offloads payloads over 512 KB into `.agent-ooo/spillover/<blake3>.bin` and records recall handles in `LossManifest`.
 * **Machine-wide audit:** Scans every discovered session on the host across all 10 supported agent harnesses when `--all` is supplied.
 * **Safe in-place scrubbing:** When `--redact-in-place` is passed, streams each target file (including sibling `transcript_full.jsonl` files) line by line into a same-directory temp file, redacts secrets without altering clean lines or stripping ANSI sequences, optionally writes and `blake3`-verifies a `.bak` copy (`--backup`) without clobbering existing backups, and atomically replaces the target file.
-* **Machine-readable JSON (`--json`):** Emits structured JSON reports without the ASCII banner across single-session (`DetoxJsonReport`), fleet (`--all --json`, `DetoxFleetReport`), and in-place (`--redact-in-place --json`, `DetoxInPlaceReport`) modes.
+* **Machine-readable JSON and SARIF (`--json`, `--format sarif`):** Emits structured JSON reports without the ASCII banner across single-session (`DetoxJsonReport`), fleet (`--all --json`, `DetoxFleetReport`), and in-place (`--redact-in-place --json`, `DetoxInPlaceReport`) modes, or OASIS SARIF v2.1.0 logs (`--format sarif`, `--all --format sarif`, `--redact-in-place --format sarif`) for GitHub Code Scanning and security pipelines.
 
 ```bash
 # Detox current session
 ooo detox
 
-# Output machine-readable JSON for the current session
+# Output machine-readable JSON or SARIF v2.1.0 for the current session
 ooo detox --json
+ooo detox --format sarif
 
 # Machine-wide credential scan across all sessions
 ooo detox --all
 ooo detox --all --json
+ooo detox --all --format sarif
 
 # Scrub leaked secrets in place with a verified .bak backup
 ooo detox --redact-in-place --backup
@@ -241,7 +243,9 @@ Install fast pre-push canary and pre-commit secret hygiene gates that prevent co
    ooo hook status
    ooo hook status --pre-commit
    ooo hook check
+   ooo hook check --format sarif
    ooo hook check --pre-commit
+   ooo hook check --pre-commit --format sarif
    ooo hook check --warn-only
    ooo hook uninstall
    ooo hook uninstall --pre-commit
@@ -260,7 +264,7 @@ Install fast pre-push canary and pre-commit secret hygiene gates that prevent co
    fi
    ```
 4. Any `git commit` with `--pre-commit` installed scans staged git index diffs (`git diff --cached -U0`) for leaked credentials before committing (without failing on stale checkpoints or untracked files). Any `git push` automatically executes the `.agent-ooo/` canary suite (when a checkpoint exists) and scans unpushed commits, tracked diffs, `.agent-ooo/` artifacts, and untracked files for leaked credentials before pushing.
-5. For CI enforcement on pull requests and pushes, add the reusable composite GitHub Action to your workflow (use `fetch-depth: 0` so PR commit ranges resolve locally):
+5. For CI enforcement on pull requests and pushes, add the reusable composite GitHub Action to your workflow (use `fetch-depth: 0` so PR commit ranges resolve locally), or emit SARIF v2.1.0 with `ooo hook check --format sarif` (or `--pre-commit --format sarif`) and upload it to GitHub Code Scanning (Security tab) via `github/codeql-action/upload-sarif@v3`:
    ```yaml
    - uses: actions/checkout@v4
      with:
@@ -268,6 +272,15 @@ Install fast pre-push canary and pre-commit secret hygiene gates that prevent co
    - uses: mrtibbets/agent-ooo@v0.5.0
      with:
        warn-only: "false"
+   ```
+   ```yaml
+   - name: Run Agent OOO SARIF gate
+     continue-on-error: true
+     run: ooo hook check --format sarif > agent-ooo.sarif
+   - uses: github/codeql-action/upload-sarif@v3
+     if: always()
+     with:
+       sarif_file: agent-ooo.sarif
    ```
 
 ## 3. Best practices for autonomous agents

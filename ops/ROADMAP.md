@@ -55,7 +55,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
 
 ## Phase E: Registry scale, SARIF governance, & updater parity (`v0.5.x` -> `v0.6.0`)
 
-- [ ] **E1. SARIF v2.1.0 Output (`ooo detox --format sarif` & `ooo hook check --format sarif`):**
+- [x] **E1. SARIF v2.1.0 Output (`ooo detox --format sarif` & `ooo hook check --format sarif`) (`Cycle 18`):**
   - Emit OASIS SARIF v2.1.0 diagnostics from `ooo detox` and `ooo hook check` for native GitHub Code Scanning / Security tab integration without breaking existing `--json` or terminal outputs.
 - [ ] **E2. Built-In Updater Multi-Binary Parity (`agent-ooo update`) & Windows Release Target:**
   - Upgrade `agent-ooo update` to verify `.sha256` digests and atomically update `agent-ooo`, `ooo`, and `agent-ooo-mcp` together, and add `x86_64-pc-windows-msvc` release archives across CI/release workflows.

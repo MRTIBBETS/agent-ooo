@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **Cycle 18 (`E1`): SARIF v2.1.0 Output (`ooo detox --format sarif` & `ooo hook check --format sarif`):**
+  - Created `crates/core/src/sarif.rs` (`SarifLog`, `SarifBuilder`, `normalize_artifact_uri`, `transcript_scans_to_sarif`, `in_place_redactions_to_sarif`, `gate_report_to_sarif`) emitting OASIS SARIF v2.1.0 diagnostics (`$schema`, `version: "2.1.0"`, `tool.driver`, deduplicated `rules` with aligned `ruleIndex`, deterministic `blake3` `partialFingerprints` from non-secret metadata only, `%SRCROOT%` repo-relative path normalization, and `MAX_SARIF_RESULTS = 1000` cap) with zero `.unwrap()` calls in non-test code.
+  - Added `--format <text|json|sarif>` (`OutputFormat`) to `Commands::Detox` in `crates/cli/src/lib.rs` (preserving `--json` compatibility across single-session, `--all`, and `--redact-in-place` modes, suppressing the ASCII banner on non-text formats, and rejecting conflicting `--json` + `--format` combinations) and to `HookAction::Check` in `crates/cli/src/hook.rs` (defaulting to `text` and printing SARIF/JSON to stdout prior to returning blocking errors on `GateOutcome::Block`).
+  - Added `7` unit tests in `crates/core/src/sarif.rs` and `2` CLI/hook tests (`test_cli_detox_sarif_flag_parsing_and_conflict_resolution`, `test_run_hook_check_sarif_passing_warning_and_blocking`), bringing workspace totals to `128/128` passing, and updated `README.md`, `llms.txt`, and `skills/agent-ooo/SKILL.md`.
+  - *Self-Review Fix:* Replaced `#[allow(dead_code)]` on the test-only `handle_detox_in_place` wrapper in `crates/cli/src/lib.rs` with `#[cfg(test)]`, verified `SarifBuilder` caps `driver.rules` alongside `results <= MAX_SARIF_RESULTS`, and verified live `./target/release/ooo hook check --format sarif` and `./target/release/ooo -y detox --format sarif` outputs.
+  - *Context:* Authored by Antigravity Tier-2 Subagent (Flash `0424d676`) and reviewed by Coordinator (`d93a905c`) using Rust 1.99.1 (`58cf8f9c3 2026-10-13`).
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

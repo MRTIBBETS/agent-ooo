@@ -105,6 +105,9 @@ pub enum HookAction {
         /// Read git pre-push ref updates from stdin (up to 64 KB)
         #[arg(long)]
         stdin: bool,
+        /// Output format: text, json, or sarif
+        #[arg(long, value_enum, default_value_t = crate::OutputFormat::Text)]
+        format: crate::OutputFormat,
         /// Target workspace directory (defaults to current directory)
         #[arg(short, long)]
         path: Option<String>,
@@ -341,8 +344,18 @@ pub fn run_hook_check_pre_commit(
     base_dir: &Path,
     warn_only: bool,
 ) -> anyhow::Result<CanaryGateReport> {
+    run_hook_check_pre_commit_with_format(base_dir, warn_only, crate::OutputFormat::Text)
+}
+
+/// Runs the pre-commit secret hygiene gate against staged changes in `base_dir`
+/// and emits output in the requested format.
+pub fn run_hook_check_pre_commit_with_format(
+    base_dir: &Path,
+    warn_only: bool,
+    format: crate::OutputFormat,
+) -> anyhow::Result<CanaryGateReport> {
     let report = evaluate_pre_commit_gate(base_dir, gate_mode_from_warn_only(warn_only))?;
-    print_gate_report(HookKind::PreCommit, &report)?;
+    emit_gate_report(HookKind::PreCommit, &report, format, base_dir)?;
     Ok(report)
 }
 
@@ -352,6 +365,23 @@ pub fn run_hook_check(
     warn_only: bool,
     range: Option<&str>,
     use_stdin: bool,
+) -> anyhow::Result<CanaryGateReport> {
+    run_hook_check_with_format(
+        base_dir,
+        warn_only,
+        range,
+        use_stdin,
+        crate::OutputFormat::Text,
+    )
+}
+
+/// Runs the pre-push canary gate against `base_dir` and emits output in the requested format.
+pub fn run_hook_check_with_format(
+    base_dir: &Path,
+    warn_only: bool,
+    range: Option<&str>,
+    use_stdin: bool,
+    format: crate::OutputFormat,
 ) -> anyhow::Result<CanaryGateReport> {
     let mut push_ranges = if use_stdin {
         read_bounded_stdin_ranges()?
@@ -366,21 +396,75 @@ pub fn run_hook_check(
         }
     }
 
-    run_hook_check_with_ranges(base_dir, warn_only, &push_ranges)
+    run_hook_check_with_ranges(base_dir, warn_only, &push_ranges, format)
 }
 
 fn run_hook_check_with_ranges(
     base_dir: &Path,
     warn_only: bool,
     push_ranges: &[String],
+    format: crate::OutputFormat,
 ) -> anyhow::Result<CanaryGateReport> {
     let report =
         evaluate_pre_push_gate(base_dir, gate_mode_from_warn_only(warn_only), push_ranges)?;
-    print_gate_report(HookKind::PrePush, &report)?;
+    emit_gate_report(HookKind::PrePush, &report, format, base_dir)?;
     Ok(report)
 }
 
-fn print_gate_report(kind: HookKind, report: &CanaryGateReport) -> anyhow::Result<()> {
+fn gate_kind_label(kind: HookKind) -> &'static str {
+    match kind {
+        HookKind::PrePush => "pre-push",
+        HookKind::PreCommit => "pre-commit",
+    }
+}
+
+pub fn format_gate_report(
+    kind: HookKind,
+    report: &CanaryGateReport,
+    format: crate::OutputFormat,
+    workspace_root: &Path,
+) -> anyhow::Result<Option<String>> {
+    match format {
+        crate::OutputFormat::Text => Ok(None),
+        crate::OutputFormat::Json => Ok(Some(serde_json::to_string_pretty(report)?)),
+        crate::OutputFormat::Sarif => {
+            let sarif = agent_ooo_core::sarif::gate_report_to_sarif(
+                report,
+                gate_kind_label(kind),
+                Some(workspace_root),
+            );
+            Ok(Some(serde_json::to_string_pretty(&sarif)?))
+        }
+    }
+}
+
+fn emit_gate_report(
+    kind: HookKind,
+    report: &CanaryGateReport,
+    format: crate::OutputFormat,
+    workspace_root: &Path,
+) -> anyhow::Result<()> {
+    if let Some(rendered) = format_gate_report(kind, report, format, workspace_root)? {
+        println!("{rendered}");
+    } else {
+        print_gate_text_report(kind, report);
+    }
+
+    if report.outcome == GateOutcome::Block {
+        match kind {
+            HookKind::PrePush => anyhow::bail!(
+                "Pre-push canary gate blocked push (resolve findings or run with --warn-only)."
+            ),
+            HookKind::PreCommit => anyhow::bail!(
+                "Pre-commit secret hygiene gate blocked commit (remove secrets or run with --warn-only)."
+            ),
+        }
+    }
+
+    Ok(())
+}
+
+fn print_gate_text_report(kind: HookKind, report: &CanaryGateReport) {
     let prefix = match kind {
         HookKind::PrePush => "CANARY GATE",
         HookKind::PreCommit => "PRE-COMMIT GATE",
@@ -434,19 +518,6 @@ fn print_gate_report(kind: HookKind, report: &CanaryGateReport) -> anyhow::Resul
             );
         }
     }
-
-    if report.outcome == GateOutcome::Block {
-        match kind {
-            HookKind::PrePush => anyhow::bail!(
-                "Pre-push canary gate blocked push (resolve findings or run with --warn-only)."
-            ),
-            HookKind::PreCommit => anyhow::bail!(
-                "Pre-commit secret hygiene gate blocked commit (remove secrets or run with --warn-only)."
-            ),
-        }
-    }
-
-    Ok(())
 }
 
 /// Dispatches `ooo hook <subcommand>`.
@@ -555,6 +626,7 @@ pub fn handle_hook_command(action: &HookAction) -> anyhow::Result<()> {
             warn_only,
             range,
             stdin,
+            format,
             path,
         } => {
             if *pre_commit && (range.is_some() || *stdin) {
@@ -562,9 +634,15 @@ pub fn handle_hook_command(action: &HookAction) -> anyhow::Result<()> {
             }
             let base_dir = resolve_base_dir(path.as_deref())?;
             if *pre_commit {
-                let _ = run_hook_check_pre_commit(&base_dir, *warn_only)?;
+                let _ = run_hook_check_pre_commit_with_format(&base_dir, *warn_only, *format)?;
             } else {
-                let _ = run_hook_check(&base_dir, *warn_only, range.as_deref(), *stdin)?;
+                let _ = run_hook_check_with_format(
+                    &base_dir,
+                    *warn_only,
+                    range.as_deref(),
+                    *stdin,
+                    *format,
+                )?;
             }
         }
     }
@@ -807,6 +885,7 @@ mod tests {
             warn_only: false,
             range: Some("HEAD~1..HEAD".to_string()),
             stdin: false,
+            format: crate::OutputFormat::Text,
             path: None,
         })
         .unwrap_err();
@@ -819,11 +898,111 @@ mod tests {
             warn_only: false,
             range: None,
             stdin: true,
+            format: crate::OutputFormat::Text,
             path: None,
         })
         .unwrap_err();
         assert!(err_stdin
             .to_string()
             .contains("--pre-commit cannot be used with --range or --stdin"));
+    }
+
+    #[test]
+    fn test_run_hook_check_sarif_passing_warning_and_blocking() {
+        use agent_ooo_core::sarif::{SarifLevel, SarifLog, SARIF_VERSION};
+
+        let dir = TempDir::new().unwrap();
+        run_git(dir.path(), &["init"]);
+        run_git(dir.path(), &["config", "user.email", "test@example.com"]);
+        run_git(dir.path(), &["config", "user.name", "Test"]);
+        std::fs::write(dir.path().join("README.md"), "# Clean\n").unwrap();
+        run_git(dir.path(), &["add", "README.md"]);
+        run_git(dir.path(), &["commit", "-m", "init"]);
+
+        // 1. Passing check emits valid SARIF with 0 results
+        let pass =
+            run_hook_check_with_format(dir.path(), false, None, false, crate::OutputFormat::Sarif)
+                .unwrap();
+        assert_eq!(pass.outcome, GateOutcome::Pass);
+        let pass_sarif_str = format_gate_report(
+            HookKind::PrePush,
+            &pass,
+            crate::OutputFormat::Sarif,
+            dir.path(),
+        )
+        .unwrap()
+        .expect("SARIF string");
+        let pass_sarif: SarifLog = serde_json::from_str(&pass_sarif_str).unwrap();
+        assert_eq!(pass_sarif.version, SARIF_VERSION);
+        assert!(pass_sarif.runs[0].results.is_empty());
+
+        // 2. Introduce untracked secret
+        let dummy_aws = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+        std::fs::write(dir.path().join(".env"), format!("AWS={dummy_aws}\n")).unwrap();
+
+        // Warn-only emits warning SARIF and succeeds
+        let warned =
+            run_hook_check_with_format(dir.path(), true, None, false, crate::OutputFormat::Sarif)
+                .unwrap();
+        assert_eq!(warned.outcome, GateOutcome::Warn);
+        let warn_sarif_str = format_gate_report(
+            HookKind::PrePush,
+            &warned,
+            crate::OutputFormat::Sarif,
+            dir.path(),
+        )
+        .unwrap()
+        .expect("SARIF string");
+        let warn_sarif: SarifLog = serde_json::from_str(&warn_sarif_str).unwrap();
+        assert_eq!(warn_sarif.runs[0].results.len(), 1);
+        assert_eq!(warn_sarif.runs[0].results[0].level, SarifLevel::Warning);
+        assert!(!warn_sarif_str.contains(dummy_aws));
+
+        // Blocking mode renders error SARIF before returning Err
+        let block_report = evaluate_pre_push_gate(dir.path(), GateMode::Block, &[]).unwrap();
+        assert_eq!(block_report.outcome, GateOutcome::Block);
+        let block_sarif_str = format_gate_report(
+            HookKind::PrePush,
+            &block_report,
+            crate::OutputFormat::Sarif,
+            dir.path(),
+        )
+        .unwrap()
+        .expect("SARIF string");
+        let block_sarif: SarifLog = serde_json::from_str(&block_sarif_str).unwrap();
+        assert_eq!(block_sarif.runs[0].results.len(), 1);
+        assert_eq!(block_sarif.runs[0].results[0].level, SarifLevel::Error);
+
+        let blocked =
+            run_hook_check_with_format(dir.path(), false, None, false, crate::OutputFormat::Sarif);
+        assert!(blocked.is_err());
+
+        // Pre-commit SARIF check on staged secret
+        run_git(dir.path(), &["add", ".env"]);
+        let pc_warned =
+            run_hook_check_pre_commit_with_format(dir.path(), true, crate::OutputFormat::Sarif)
+                .unwrap();
+        assert_eq!(pc_warned.outcome, GateOutcome::Warn);
+        let pc_sarif_str = format_gate_report(
+            HookKind::PreCommit,
+            &pc_warned,
+            crate::OutputFormat::Sarif,
+            dir.path(),
+        )
+        .unwrap()
+        .expect("SARIF string");
+        let pc_sarif: SarifLog = serde_json::from_str(&pc_sarif_str).unwrap();
+        assert_eq!(pc_sarif.runs[0].results.len(), 1);
+        assert_eq!(
+            pc_sarif.runs[0].results[0].locations[0]
+                .physical_location
+                .artifact_location
+                .uri,
+            ".env"
+        );
+
+        let pc_blocked =
+            run_hook_check_pre_commit_with_format(dir.path(), false, crate::OutputFormat::Sarif);
+        assert!(pc_blocked.is_err());
     }
 }

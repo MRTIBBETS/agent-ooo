@@ -10,6 +10,7 @@ pub mod checkin;
 pub mod detox;
 pub mod discharge;
 pub mod reset;
+pub mod sarif;
 
 use thiserror::Error;
 

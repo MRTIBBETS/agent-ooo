@@ -11,6 +11,30 @@ use colored::Colorize;
 use std::env;
 use std::time::Instant;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OutputFormat {
+    Text,
+    Json,
+    Sarif,
+}
+
+pub fn resolve_detox_format(
+    json: bool,
+    format: Option<OutputFormat>,
+) -> anyhow::Result<OutputFormat> {
+    match (json, format) {
+        (true, None) | (true, Some(OutputFormat::Json)) => Ok(OutputFormat::Json),
+        (true, Some(OutputFormat::Sarif)) => {
+            anyhow::bail!("--json cannot be combined with --format sarif")
+        }
+        (true, Some(OutputFormat::Text)) => {
+            anyhow::bail!("--json cannot be combined with --format text")
+        }
+        (false, Some(fmt)) => Ok(fmt),
+        (false, None) => Ok(OutputFormat::Text),
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "agent-ooo")]
 #[command(bin_name = "agent-ooo")]
@@ -68,6 +92,9 @@ pub enum Commands {
         /// Output machine-readable JSON
         #[arg(long)]
         json: bool,
+        /// Output format: text, json, or sarif
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Step 3: Sever error loops and write zero-copy checkpoints.
     #[command(display_order = 4)]
@@ -143,6 +170,13 @@ pub fn run() -> anyhow::Result<()> {
         || matches!(&cli.command, Some(Commands::Checkin { card: true, .. }))
         || matches!(&cli.command, Some(Commands::Checkin { json: true, .. }))
         || matches!(&cli.command, Some(Commands::Detox { json: true, .. }))
+        || matches!(
+            &cli.command,
+            Some(Commands::Detox {
+                format: Some(OutputFormat::Json | OutputFormat::Sarif),
+                ..
+            })
+        )
         || matches!(
             &cli.command,
             Some(Commands::Hook {
@@ -253,24 +287,27 @@ pub fn run() -> anyhow::Result<()> {
             redact_in_place,
             backup,
             json,
+            format,
         }) => {
+            let effective_format = resolve_detox_format(*json, *format)?;
             validate_detox_flags(*redact_in_place, *backup, *all, transcript.is_some())?;
             let current_dir = env::current_dir()?;
             let rules =
                 agent_ooo_core::detox::rules::CustomRuleSet::load_from_workspace(&current_dir)?;
-            if !*json {
+            if effective_format == OutputFormat::Text {
                 println!(
                     "{} Syntactic cleanse initiated...",
                     "[DETOX]".bold().yellow()
                 );
             }
             if *redact_in_place {
-                handle_detox_in_place(
+                handle_detox_in_place_with_format(
                     transcript.as_deref(),
                     cli.latest,
                     *all,
                     *backup,
-                    *json,
+                    effective_format,
+                    &current_dir,
                     &rules,
                 )?;
                 return Ok(());
@@ -300,59 +337,70 @@ pub fn run() -> anyhow::Result<()> {
                     }
                 }
 
-                if *json {
-                    let fleet_report = build_detox_fleet_report(
-                        candidates.len(),
-                        skipped_sessions,
-                        sessions_with_secrets,
-                        total_occurrences,
-                        &reports,
-                    );
-                    println!("{}", serde_json::to_string_pretty(&fleet_report)?);
-                } else {
-                    if skipped_sessions > 0 {
-                        println!(
-                            "Sessions Scanned: {} ({} unreadable skipped) | Sessions With Secrets: {} | Total Occurrences: {}",
-                            candidates.len().saturating_sub(skipped_sessions),
+                match effective_format {
+                    OutputFormat::Sarif => {
+                        let scan_refs: Vec<&_> = reports.iter().map(|(_, r)| r).collect();
+                        let sarif = agent_ooo_core::sarif::transcript_scans_to_sarif(
+                            &scan_refs,
+                            Some(&current_dir),
+                        );
+                        println!("{}", serde_json::to_string_pretty(&sarif)?);
+                    }
+                    OutputFormat::Json => {
+                        let fleet_report = build_detox_fleet_report(
+                            candidates.len(),
                             skipped_sessions,
                             sessions_with_secrets,
-                            total_occurrences
+                            total_occurrences,
+                            &reports,
                         );
-                    } else {
-                        println!(
-                            "Sessions Scanned: {} | Sessions With Secrets: {} | Total Occurrences: {}",
-                            candidates.len(),
-                            sessions_with_secrets,
-                            total_occurrences
-                        );
+                        println!("{}", serde_json::to_string_pretty(&fleet_report)?);
                     }
-
-                    if sessions_with_secrets == 0 {
-                        println!(
-                            "{}",
-                            "Clean bill of health: No leaked secrets detected across any discovered sessions."
-                                .green()
-                                .bold()
-                        );
-                    } else {
-                        for (candidate, report) in &reports {
-                            let session_id = discovery::session_id_for(&candidate.path);
+                    OutputFormat::Text => {
+                        if skipped_sessions > 0 {
                             println!(
-                                "\n[{}] {} ({} distinct, {} total)",
-                                candidate.agent_type.bold(),
-                                session_id,
-                                report.distinct_secrets,
-                                report.total_occurrences
+                                "Sessions Scanned: {} ({} unreadable skipped) | Sessions With Secrets: {} | Total Occurrences: {}",
+                                candidates.len().saturating_sub(skipped_sessions),
+                                skipped_sessions,
+                                sessions_with_secrets,
+                                total_occurrences
                             );
-                            for finding in &report.findings {
+                        } else {
+                            println!(
+                                "Sessions Scanned: {} | Sessions With Secrets: {} | Total Occurrences: {}",
+                                candidates.len(),
+                                sessions_with_secrets,
+                                total_occurrences
+                            );
+                        }
+
+                        if sessions_with_secrets == 0 {
+                            println!(
+                                "{}",
+                                "Clean bill of health: No leaked secrets detected across any discovered sessions."
+                                    .green()
+                                    .bold()
+                            );
+                        } else {
+                            for (candidate, report) in &reports {
+                                let session_id = discovery::session_id_for(&candidate.path);
                                 println!(
-                                    "  * {} [{}]: {} occurrence(s) (lines {}..{})",
-                                    finding.secret_type.bold(),
-                                    finding.masked_preview,
-                                    finding.occurrences,
-                                    finding.first_line,
-                                    finding.last_line
+                                    "\n[{}] {} ({} distinct, {} total)",
+                                    candidate.agent_type.bold(),
+                                    session_id,
+                                    report.distinct_secrets,
+                                    report.total_occurrences
                                 );
+                                for finding in &report.findings {
+                                    println!(
+                                        "  * {} [{}]: {} occurrence(s) (lines {}..{})",
+                                        finding.secret_type.bold(),
+                                        finding.masked_preview,
+                                        finding.occurrences,
+                                        finding.first_line,
+                                        finding.last_line
+                                    );
+                                }
                             }
                         }
                     }
@@ -362,7 +410,7 @@ pub fn run() -> anyhow::Result<()> {
 
             let path = discovery::resolve_transcript_path_with_mode(
                 transcript.as_deref(),
-                cli.latest || *json,
+                cli.latest || effective_format != OutputFormat::Text,
             )
             .map_err(|e| anyhow::anyhow!(e))?;
             let (_, receipt) = detox_pipeline::execute_detox(&path, &current_dir)
@@ -370,32 +418,42 @@ pub fn run() -> anyhow::Result<()> {
             let scan = agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(
                 &path, &rules,
             )?;
-            if *json {
-                let report = DetoxJsonReport {
-                    session_id: discovery::session_id_for(&path),
-                    scanned_path: scan.scanned_path.clone(),
-                    receipt,
-                    secrets: scan,
-                };
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                println!(
-                    "Raw Bytes: {} | Sanitized Bytes: {} | Spilled Payloads: {}",
-                    receipt.raw_bytes, receipt.sanitized_bytes, receipt.spilled_payloads_count
-                );
-                println!(
-                    "Secrets Masked: {} total across {} distinct credential(s)",
-                    scan.total_occurrences, scan.distinct_secrets
-                );
-                for finding in &scan.findings {
-                    println!(
-                        "  * {} [{}]: {} occurrence(s) (lines {}..{})",
-                        finding.secret_type.bold(),
-                        finding.masked_preview,
-                        finding.occurrences,
-                        finding.first_line,
-                        finding.last_line
+            match effective_format {
+                OutputFormat::Sarif => {
+                    let sarif = agent_ooo_core::sarif::transcript_scans_to_sarif(
+                        &[&scan],
+                        Some(&current_dir),
                     );
+                    println!("{}", serde_json::to_string_pretty(&sarif)?);
+                }
+                OutputFormat::Json => {
+                    let report = DetoxJsonReport {
+                        session_id: discovery::session_id_for(&path),
+                        scanned_path: scan.scanned_path.clone(),
+                        receipt,
+                        secrets: scan,
+                    };
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+                OutputFormat::Text => {
+                    println!(
+                        "Raw Bytes: {} | Sanitized Bytes: {} | Spilled Payloads: {}",
+                        receipt.raw_bytes, receipt.sanitized_bytes, receipt.spilled_payloads_count
+                    );
+                    println!(
+                        "Secrets Masked: {} total across {} distinct credential(s)",
+                        scan.total_occurrences, scan.distinct_secrets
+                    );
+                    for finding in &scan.findings {
+                        println!(
+                            "  * {} [{}]: {} occurrence(s) (lines {}..{})",
+                            finding.secret_type.bold(),
+                            finding.masked_preview,
+                            finding.occurrences,
+                            finding.first_line,
+                            finding.last_line
+                        );
+                    }
                 }
             }
         }
@@ -1165,6 +1223,7 @@ fn print_in_place_receipt(receipt: &agent_ooo_core::detox::scrub::InPlaceRedacti
     }
 }
 
+#[cfg(test)]
 fn handle_detox_in_place(
     transcript: Option<&str>,
     latest: bool,
@@ -1173,6 +1232,25 @@ fn handle_detox_in_place(
     json: bool,
     rules: &agent_ooo_core::detox::rules::CustomRuleSet,
 ) -> anyhow::Result<()> {
+    let current_dir = env::current_dir()?;
+    let format = if json {
+        OutputFormat::Json
+    } else {
+        OutputFormat::Text
+    };
+    handle_detox_in_place_with_format(transcript, latest, all, backup, format, &current_dir, rules)
+}
+
+fn handle_detox_in_place_with_format(
+    transcript: Option<&str>,
+    latest: bool,
+    all: bool,
+    backup: bool,
+    format: OutputFormat,
+    workspace_root: &std::path::Path,
+    rules: &agent_ooo_core::detox::rules::CustomRuleSet,
+) -> anyhow::Result<()> {
+    let non_text = format != OutputFormat::Text;
     let mut seen = std::collections::HashSet::new();
     let mut targets = Vec::new();
 
@@ -1186,7 +1264,7 @@ fn handle_detox_in_place(
             }
         }
     } else {
-        let path = discovery::resolve_transcript_path_with_mode(transcript, latest || json)
+        let path = discovery::resolve_transcript_path_with_mode(transcript, latest || non_text)
             .map_err(|e| anyhow::anyhow!(e))?;
         for target in agent_ooo_core::detox::scrub::resolve_in_place_targets(&path) {
             if seen.insert(target.clone()) {
@@ -1216,7 +1294,7 @@ fn handle_detox_in_place(
                         backups_verified += 1;
                     }
                 }
-                if json {
+                if non_text {
                     if !all || receipt.modified {
                         receipts.push(receipt);
                     }
@@ -1225,11 +1303,11 @@ fn handle_detox_in_place(
                 }
             }
             Err(err) => {
-                if !all && !json {
+                if !all && !non_text {
                     return Err(anyhow::anyhow!(err));
                 }
                 failed += 1;
-                if json {
+                if non_text {
                     errors.push(DetoxInPlaceError {
                         target_path: target.display().to_string(),
                         error: err.to_string(),
@@ -1241,21 +1319,40 @@ fn handle_detox_in_place(
         }
     }
 
-    if json {
-        let report = DetoxInPlaceReport {
-            targets_scanned,
-            files_modified,
-            total_redactions,
-            backups_verified,
-            failed,
-            receipts,
-            errors,
-        };
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        if failed > 0 {
-            anyhow::bail!("{} target(s) failed during in-place redaction.", failed);
+    match format {
+        OutputFormat::Json => {
+            let report = DetoxInPlaceReport {
+                targets_scanned,
+                files_modified,
+                total_redactions,
+                backups_verified,
+                failed,
+                receipts,
+                errors,
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if failed > 0 {
+                anyhow::bail!("{} target(s) failed during in-place redaction.", failed);
+            }
+            return Ok(());
         }
-        return Ok(());
+        OutputFormat::Sarif => {
+            let error_pairs: Vec<(String, String)> = errors
+                .iter()
+                .map(|e| (e.target_path.clone(), e.error.clone()))
+                .collect();
+            let sarif = agent_ooo_core::sarif::in_place_redactions_to_sarif(
+                &receipts,
+                &error_pairs,
+                Some(workspace_root),
+            );
+            println!("{}", serde_json::to_string_pretty(&sarif)?);
+            if failed > 0 {
+                anyhow::bail!("{} target(s) failed during in-place redaction.", failed);
+            }
+            return Ok(());
+        }
+        OutputFormat::Text => {}
     }
 
     if all {
@@ -1595,12 +1692,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert!(all);
                 assert_eq!(transcript, None);
                 assert!(!redact_in_place);
                 assert!(!backup);
                 assert!(!json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1614,12 +1713,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert!(all);
                 assert_eq!(transcript, None);
                 assert!(!redact_in_place);
                 assert!(!backup);
                 assert!(!json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1633,12 +1734,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert!(!all);
                 assert_eq!(transcript, Some("custom.jsonl".to_string()));
                 assert!(!redact_in_place);
                 assert!(!backup);
                 assert!(!json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1655,12 +1758,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!all);
                 assert!(redact_in_place);
                 assert!(!backup);
                 assert!(!json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1680,12 +1785,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert_eq!(transcript, Some("session.jsonl".to_string()));
                 assert!(!all);
                 assert!(redact_in_place);
                 assert!(backup);
                 assert!(!json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1700,12 +1807,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(all);
                 assert!(redact_in_place);
                 assert!(backup);
                 assert!(!json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1735,12 +1844,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!all);
                 assert!(!redact_in_place);
                 assert!(!backup);
                 assert!(json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1754,12 +1865,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert_eq!(transcript, None);
                 assert!(all);
                 assert!(!redact_in_place);
                 assert!(!backup);
                 assert!(json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1780,12 +1893,14 @@ mod tests {
                 redact_in_place,
                 backup,
                 json,
+                format,
             }) => {
                 assert_eq!(transcript, Some("session.jsonl".to_string()));
                 assert!(!all);
                 assert!(redact_in_place);
                 assert!(backup);
                 assert!(json);
+                assert_eq!(format, None);
             }
             _ => panic!("Expected Commands::Detox"),
         }
@@ -1866,6 +1981,125 @@ mod tests {
             fleet_val["reports"][0]["findings"][0]["secret_type"],
             "anthropic_api_key"
         );
+    }
+
+    #[test]
+    fn test_cli_detox_sarif_flag_parsing_and_conflict_resolution() {
+        let cli_sarif = Cli::try_parse_from(["ooo", "detox", "--format", "sarif", "sess.jsonl"])
+            .expect("parse detox --format sarif");
+        match cli_sarif.command {
+            Some(Commands::Detox {
+                transcript,
+                all,
+                json,
+                format,
+                ..
+            }) => {
+                assert_eq!(transcript, Some("sess.jsonl".to_string()));
+                assert!(!all);
+                assert!(!json);
+                assert_eq!(format, Some(OutputFormat::Sarif));
+                assert_eq!(
+                    resolve_detox_format(json, format).unwrap(),
+                    OutputFormat::Sarif
+                );
+            }
+            _ => panic!("Expected Commands::Detox"),
+        }
+
+        let cli_all_sarif = Cli::try_parse_from(["ooo", "detox", "--all", "--format", "sarif"])
+            .expect("parse detox --all --format sarif");
+        match cli_all_sarif.command {
+            Some(Commands::Detox {
+                all, json, format, ..
+            }) => {
+                assert!(all);
+                assert!(!json);
+                assert_eq!(format, Some(OutputFormat::Sarif));
+            }
+            _ => panic!("Expected Commands::Detox"),
+        }
+
+        // Backward-compatible --json resolutions and conflict rejection
+        assert_eq!(
+            resolve_detox_format(false, None).unwrap(),
+            OutputFormat::Text
+        );
+        assert_eq!(
+            resolve_detox_format(true, None).unwrap(),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            resolve_detox_format(true, Some(OutputFormat::Json)).unwrap(),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            resolve_detox_format(false, Some(OutputFormat::Sarif)).unwrap(),
+            OutputFormat::Sarif
+        );
+
+        let err_sarif = resolve_detox_format(true, Some(OutputFormat::Sarif)).unwrap_err();
+        assert!(err_sarif
+            .to_string()
+            .contains("--json cannot be combined with --format sarif"));
+
+        let err_text = resolve_detox_format(true, Some(OutputFormat::Text)).unwrap_err();
+        assert!(err_text
+            .to_string()
+            .contains("--json cannot be combined with --format text"));
+
+        // Verify single-session and fleet SARIF output via CLI scan pipeline
+        let dir = tempfile::TempDir::new().unwrap();
+        let sess_a = dir.path().join("sess-a.jsonl");
+        let sess_b = dir.path().join("sess-b.jsonl");
+        let raw_aws = concat!("AKIA", "1122334455667788");
+        let raw_ant = concat!("sk-ant-", "api03-AbCdEfGhIjKlMnOpQrStUvWx");
+        std::fs::write(
+            &sess_a,
+            format!("{{\"source\":\"USER\",\"content\":\"aws={raw_aws}\"}}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            &sess_b,
+            format!("{{\"source\":\"USER\",\"content\":\"ant={raw_ant}\"}}\n"),
+        )
+        .unwrap();
+
+        let rules = agent_ooo_core::detox::rules::CustomRuleSet::empty();
+        let scan_a =
+            agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(&sess_a, &rules)
+                .unwrap();
+        let scan_b =
+            agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(&sess_b, &rules)
+                .unwrap();
+
+        let single_sarif =
+            agent_ooo_core::sarif::transcript_scans_to_sarif(&[&scan_a], Some(dir.path()));
+        let single_json = serde_json::to_string_pretty(&single_sarif).unwrap();
+        assert!(single_json.contains("agent-ooo/secret/aws-access-key"));
+        assert!(!single_json.contains(raw_aws));
+
+        let fleet_sarif =
+            agent_ooo_core::sarif::transcript_scans_to_sarif(&[&scan_a, &scan_b], Some(dir.path()));
+        let fleet_json = serde_json::to_string_pretty(&fleet_sarif).unwrap();
+        assert_eq!(fleet_sarif.runs[0].results.len(), 2);
+        assert!(!fleet_json.contains(raw_aws));
+        assert!(!fleet_json.contains(raw_ant));
+
+        // Verify in-place SARIF mode redacts cleanly
+        handle_detox_in_place_with_format(
+            Some(&sess_a.to_string_lossy()),
+            true,
+            false,
+            false,
+            OutputFormat::Sarif,
+            dir.path(),
+            &rules,
+        )
+        .expect("in-place detox SARIF");
+        let after = std::fs::read_to_string(&sess_a).unwrap();
+        assert!(!after.contains(raw_aws));
+        assert!(after.contains("[REDACTED_SECRET]"));
     }
 
     #[test]
@@ -2050,6 +2284,7 @@ mod tests {
                         warn_only,
                         range,
                         stdin,
+                        format,
                         path,
                     },
             }) => {
@@ -2057,10 +2292,28 @@ mod tests {
                 assert!(warn_only);
                 assert_eq!(range, Some("origin/main..HEAD".to_string()));
                 assert!(stdin);
+                assert_eq!(format, OutputFormat::Text);
                 assert_eq!(path, None);
             }
             _ => panic!("Expected Commands::Hook Check"),
         }
+
+        let cli_check_sarif =
+            Cli::try_parse_from(["ooo", "hook", "check", "--pre-commit", "--format", "sarif"])
+                .expect("parse hook check --format sarif");
+        assert!(matches!(
+            cli_check_sarif.command,
+            Some(Commands::Hook {
+                action: hook::HookAction::Check {
+                    pre_commit: true,
+                    warn_only: false,
+                    range: None,
+                    stdin: false,
+                    format: OutputFormat::Sarif,
+                    path: None
+                }
+            })
+        ));
 
         // Pre-commit CLI flag parsing across install, status, uninstall, check
         let cli_pc_install =
@@ -2113,6 +2366,7 @@ mod tests {
                     warn_only: false,
                     range: None,
                     stdin: false,
+                    format: OutputFormat::Text,
                     path: None
                 }
             })
@@ -2146,6 +2400,7 @@ mod tests {
             warn_only: false,
             range: None,
             stdin: false,
+            format: OutputFormat::Text,
             path: Some(path_str.clone()),
         })
         .expect("check clean temp repo");
@@ -2181,6 +2436,7 @@ mod tests {
             warn_only: false,
             range: None,
             stdin: false,
+            format: OutputFormat::Text,
             path: Some(path_str.clone()),
         })
         .expect("check pre-commit clean temp repo");
