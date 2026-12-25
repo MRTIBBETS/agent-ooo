@@ -26,6 +26,9 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             archive-name: agent-ooo-aarch64-unknown-linux-gnu.tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive-name: agent-ooo-x86_64-pc-windows-msvc.zip
 
     steps:
       - name: Checkout repository
@@ -39,6 +42,10 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y capnproto
 
+      - name: Install Cap'n Proto (Windows)
+        if: runner.os == 'Windows'
+        run: choco install capnproto -y
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -50,7 +57,8 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --target ${{ matrix.target }} --locked
 
-      - name: Package release
+      - name: Package release (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir release_pkg
@@ -63,6 +71,19 @@ jobs:
           
           cd release_pkg
           tar -czvf ../${{ matrix.archive-name }} *
+
+      - name: Package release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release_pkg -Force | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/agent-ooo.exe" -Destination release_pkg/
+          Copy-Item "target/${{ matrix.target }}/release/ooo.exe" -Destination release_pkg/
+          Copy-Item "target/${{ matrix.target }}/release/agent-ooo-mcp.exe" -Destination release_pkg/
+          Copy-Item README.md -Destination release_pkg/
+          if (Test-Path CHANGELOG.md) { Copy-Item CHANGELOG.md -Destination release_pkg/ }
+          if (Test-Path LICENSE) { Copy-Item LICENSE -Destination release_pkg/ }
+          Compress-Archive -Path "release_pkg\*" -DestinationPath "${{ matrix.archive-name }}" -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -88,12 +109,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release_files
-          find artifacts -maxdepth 2 -type f -name '*.tar.gz' -exec cp {} release_files/ \;
+          find artifacts -maxdepth 2 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} release_files/ \;
           cd release_files
-          for archive in *.tar.gz; do
+          for archive in *.tar.gz *.zip; do
+            [ -e "$archive" ] || continue
             sha256sum "$archive" > "${archive}.sha256"
           done
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum *.tar.gz *.zip > SHA256SUMS
 
       - name: Release
         uses: softprops/action-gh-release@v2

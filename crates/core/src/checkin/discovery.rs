@@ -524,7 +524,9 @@ pub fn resolve_transcript_non_interactive(explicit_path: Option<&str>) -> Result
         })
 }
 
-fn is_interactive_terminal() -> bool {
+/// Returns `true` when stdin/stdout are attached to an interactive terminal
+/// outside CI and non-interactive agent harness environments.
+pub fn is_interactive_terminal() -> bool {
     let term_ok = env::var("TERM")
         .map(|t| !t.is_empty() && !t.eq_ignore_ascii_case("dumb"))
         .unwrap_or(false);

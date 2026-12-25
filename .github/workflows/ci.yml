@@ -69,3 +69,28 @@ jobs:
         uses: ./
         with:
           binary-path: target/debug/ooo
+
+  windows:
+    name: Build and test (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Cap'n Proto
+        run: choco install capnproto -y
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked --target x86_64-pc-windows-msvc
+
+      - name: Build release binaries
+        run: cargo build --release --target x86_64-pc-windows-msvc --locked

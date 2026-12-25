@@ -1,6 +1,7 @@
 pub mod banner;
 pub mod card;
 pub mod hook;
+pub mod updater;
 
 use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, triage};
 use agent_ooo_core::detox::pipeline as detox_pipeline;
@@ -132,9 +133,16 @@ pub enum Commands {
         #[arg(short, long)]
         output: Option<String>,
     },
-    /// Update agent-ooo to the latest version.
+    /// Update agent-ooo, ooo, and agent-ooo-mcp to the latest verified release.
     #[command(display_order = 7)]
-    Update,
+    Update {
+        /// Check for updates and verify release asset metadata without downloading or installing
+        #[arg(long)]
+        check: bool,
+        /// Target a specific release version tag (e.g. v0.5.0)
+        #[arg(long)]
+        version: Option<String>,
+    },
     /// Step 8: Initialize turnkey agent skill bundle and git lifecycle hooks.
     #[command(display_order = 8, alias = "init-hooks")]
     InitSkill {
@@ -700,32 +708,12 @@ pub fn run() -> anyhow::Result<()> {
                     .cyan()
             );
         }
-        Some(Commands::Update) => {
-            println!("{} Checking for updates...", "[UPDATE]".bold().cyan());
-            match self_update::backends::github::Update::configure()
-                .repo_owner("mrtibbets")
-                .repo_name("agent-ooo")
-                .bin_name("agent-ooo")
-                .show_download_progress(true)
-                .current_version(env!("CARGO_PKG_VERSION"))
-                .build()
-                .and_then(|update| update.update())
-            {
-                Ok(status) => {
-                    if status.is_updated() {
-                        println!(
-                            "{} Successfully updated to v{}",
-                            "★".yellow(),
-                            status.version()
-                        );
-                    } else {
-                        println!("{} Already up to date (v{})", "★".green(), status.version());
-                    }
-                }
-                Err(e) => {
-                    eprintln!("{} Failed to update: {}", "[ERROR]".bold().red(), e);
-                }
-            }
+        Some(Commands::Update { check, version }) => {
+            updater::run_update(updater::UpdateOptions {
+                no_confirm: cli.latest || is_non_interactive_shell(),
+                target_version: version.clone(),
+                check_only: *check,
+            })?;
         }
         Some(Commands::InitSkill {
             target,
@@ -749,6 +737,10 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+fn is_non_interactive_shell() -> bool {
+    !discovery::is_interactive_terminal()
 }
 
 fn validate_checkin_flags(
@@ -2467,6 +2459,7 @@ mod tests {
             .to_path_buf()
     }
 
+    #[cfg(unix)]
     fn host_archive_name() -> Option<&'static str> {
         let os_out = std::process::Command::new("uname")
             .arg("-s")
@@ -2486,6 +2479,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn compute_file_sha256(path: &std::path::Path) -> String {
         let output = if let Ok(out) = std::process::Command::new("sha256sum").arg(path).output() {
             if out.status.success() {
@@ -2517,6 +2511,7 @@ mod tests {
             .to_lowercase()
     }
 
+    #[cfg(unix)]
     fn create_mock_release_archive(staging_dir: &std::path::Path, archive_path: &std::path::Path) {
         std::fs::create_dir_all(staging_dir).expect("create staging dir");
         for bin in ["agent-ooo", "ooo", "agent-ooo-mcp"] {
@@ -2547,6 +2542,7 @@ mod tests {
         assert!(tar_status.success(), "tar failed to create mock archive");
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_install_sh_syntax_and_help() {
         let root = repo_root();
@@ -2580,6 +2576,7 @@ mod tests {
         assert!(stdout.contains("--base-url"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_install_sh_e2e_checksum_and_fallback() {
         let Some(archive_name) = host_archive_name() else {
@@ -2727,6 +2724,8 @@ mod tests {
     #[test]
     fn test_release_targets_consistent_across_distribution_files() {
         let root = repo_root();
+        let ci_yml =
+            std::fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
         let release_yml = std::fs::read_to_string(root.join(".github/workflows/release.yml"))
             .expect("read release.yml");
         let formula_rb = std::fs::read_to_string(root.join("Formula/agent-ooo.rb"))
@@ -2755,11 +2754,41 @@ mod tests {
             );
         }
 
+        assert!(release_yml.contains("x86_64-pc-windows-msvc"));
+        assert!(release_yml.contains("agent-ooo-x86_64-pc-windows-msvc.zip"));
+        assert!(release_yml.contains("runner.os == 'Windows'"));
+        assert!(ci_yml.contains("x86_64-pc-windows-msvc"));
+        assert!(action_yml.contains("x86_64-pc-windows-msvc"));
+        assert!(action_yml.contains("agent-ooo-x86_64-pc-windows-msvc.zip"));
+
         assert!(release_yml.contains("ubuntu-24.04-arm"));
         assert!(release_yml.contains("runner.os == 'Linux'"));
         assert!(release_yml.contains("runner.os == 'macOS'"));
         assert!(release_yml.contains("SHA256SUMS"));
         assert!(release_yml.contains(".sha256"));
+    }
+
+    #[test]
+    fn test_cli_update_flag_parsing() {
+        let bare = Cli::try_parse_from(["ooo", "update"]).expect("parse bare update");
+        assert!(matches!(
+            bare.command,
+            Some(Commands::Update {
+                check: false,
+                version: None,
+            })
+        ));
+
+        let with_flags =
+            Cli::try_parse_from(["agent-ooo", "update", "--check", "--version", "v0.5.0"])
+                .expect("parse update --check --version");
+        assert!(matches!(
+            with_flags.command,
+            Some(Commands::Update {
+                check: true,
+                version: Some(ref ver),
+            }) if ver == "v0.5.0"
+        ));
     }
 
     #[test]

@@ -8,7 +8,7 @@ Even autonomous agents need an occasional out-of-office day. After hours of grep
 
 ## Installation
 
-Agent OOO ships prebuilt binaries (`agent-ooo`, `ooo`, and `agent-ooo-mcp`) for macOS (Apple Silicon) and Linux (`x86_64` and `aarch64` / ARM64).
+Agent OOO ships prebuilt binaries (`agent-ooo`, `ooo`, and `agent-ooo-mcp`) for macOS (Apple Silicon), Linux (`x86_64` and `aarch64` / ARM64), and Windows (`x86_64-pc-windows-msvc`).
 
 **Curl installer (SHA-256 verified)**
 
@@ -33,7 +33,7 @@ brew install agent-ooo
 
 **Manual download**
 
-Download the archive for your platform (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, or `aarch64-unknown-linux-gnu`) and its `.sha256` / `SHA256SUMS` checksum from [GitHub Releases](https://github.com/mrtibbets/agent-ooo/releases), verify the digest, extract it, and place `agent-ooo`, `ooo`, and `agent-ooo-mcp` in your `$PATH`.
+Download the archive for your platform (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, or `x86_64-pc-windows-msvc`) and its `.sha256` / `SHA256SUMS` checksum from [GitHub Releases](https://github.com/mrtibbets/agent-ooo/releases), verify the digest, extract it, and place `agent-ooo`, `ooo`, and `agent-ooo-mcp` (`.exe` on Windows) in your `$PATH`.
 
 **From source** (requires Rust and Cap'n Proto):
 
@@ -247,13 +247,16 @@ If you installed with Homebrew, upgrade with Homebrew:
 brew upgrade agent-ooo
 ```
 
-If you installed manually, the built-in updater pulls the latest `agent-ooo` binary from GitHub Releases:
+If you installed manually, the built-in updater verifies SHA-256 release checksums (`<archive>.sha256` or `SHA256SUMS`) and atomically updates all three binaries (`agent-ooo`, `ooo`, and `agent-ooo-mcp`, or their `.exe` counterparts on Windows) from GitHub Releases:
 
 ```bash
 agent-ooo update
+agent-ooo update --check
+agent-ooo update --version v0.5.0
+ooo -y update
 ```
 
-`agent-ooo update` replaces the `agent-ooo` binary in place. To update `ooo` and `agent-ooo-mcp` on a manual install, extract them from the latest release archive or run `brew upgrade agent-ooo`.
+`agent-ooo update` streams checksum and archive downloads under strict size bounds, verifies the archive SHA-256 digest (plus any GitHub API asset digest) before extracting, stages binaries on the same filesystem, and rolls back all sibling swaps if any binary replacement fails. Pass `--check` to inspect release and checksum metadata without modifying disk, or `--version <tag>` to target a specific release.
 
 ## Architecture
 

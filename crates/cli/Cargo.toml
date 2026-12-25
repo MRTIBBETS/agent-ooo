@@ -32,7 +32,12 @@ anyhow.workspace = true
 colored.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-self_update = { version = "1.3.0", features = ["rustls"] }
+self_update = { version = "1.3.0", features = ["rustls", "archive-tar", "compression-tar-gz", "archive-zip", "compression-zip-deflate"] }
+sha2 = "0.10"
+self-replace = "1.5"
+tempfile = "3.27.0"
 
 [dev-dependencies]
-tempfile = "3.27.0"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "8", default-features = false, features = ["deflate"] }

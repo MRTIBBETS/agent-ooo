@@ -57,7 +57,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
 
 - [x] **E1. SARIF v2.1.0 Output (`ooo detox --format sarif` & `ooo hook check --format sarif`) (`Cycle 18`):**
   - Emit OASIS SARIF v2.1.0 diagnostics from `ooo detox` and `ooo hook check` for native GitHub Code Scanning / Security tab integration without breaking existing `--json` or terminal outputs.
-- [ ] **E2. Built-In Updater Multi-Binary Parity (`agent-ooo update`) & Windows Release Target:**
+- [x] **E2. Built-In Updater Multi-Binary Parity (`agent-ooo update`) & Windows Release Target (`Cycle 19`):**
   - Upgrade `agent-ooo update` to verify `.sha256` digests and atomically update `agent-ooo`, `ooo`, and `agent-ooo-mcp` together, and add `x86_64-pc-windows-msvc` release archives across CI/release workflows.
 - [ ] **E3. JSON & Split-Storage In-Place Transcript Scrubbing (`ooo detox --redact-in-place`):**
   - Extend `scrub.rs` beyond `.jsonl` logs to safely scrub leaked credentials in `.json` and split-storage sessions (Gemini CLI, Zed AI, OpenCode) with `blake3`-verified `.bak` backups.
