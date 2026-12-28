@@ -9,10 +9,10 @@ const MAX_STORED_TOOL_CALLS: usize = 4096;
 const MAX_UNKNOWN_TOP_LEVEL_KEYS: usize = 24;
 const MAX_SUSPECTED_TOOL_KEYS: usize = 12;
 const MAX_CHILD_SESSIONS: usize = 64;
-const MAX_JSON_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_OPENCODE_MESSAGES: usize = 512;
-const MAX_OPENCODE_MESSAGE_BYTES: usize = 1024 * 1024;
-const MAX_OPENCODE_PARTS_PER_MESSAGE: usize = 64;
+pub(crate) const MAX_JSON_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_OPENCODE_MESSAGES: usize = 512;
+pub(crate) const MAX_OPENCODE_MESSAGE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_OPENCODE_PARTS_PER_MESSAGE: usize = 64;
 const MAX_TRACKED_SUBAGENT_TOOL_USES: usize = 256;
 
 const SUSPECTED_TOOL_KEY_NAMES: &[&str] = &[
@@ -1206,8 +1206,24 @@ fn process_turn_value(
     metrics.total_input_tokens += content_len / 4;
 }
 
-fn read_json_bounded(path: &Path, max_bytes: usize) -> io::Result<Value> {
+pub(crate) fn is_safe_single_segment_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && !id.contains('/')
+        && !id.contains('\\')
+        && id != "."
+        && id != ".."
+        && !id.contains('\0')
+}
+
+pub(crate) fn read_json_bounded(path: &Path, max_bytes: usize) -> io::Result<Value> {
     let file = File::open(path)?;
+    if file.metadata()?.len() > max_bytes as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("JSON transcript exceeds {} byte limit", max_bytes),
+        ));
+    }
     let mut buf = Vec::new();
     file.take((max_bytes as u64) + 1).read_to_end(&mut buf)?;
     if buf.len() > max_bytes {
@@ -1219,7 +1235,7 @@ fn read_json_bounded(path: &Path, max_bytes: usize) -> io::Result<Value> {
     serde_json::from_slice(&buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-fn collect_sorted_json_files(dir: &Path, prefix: &str, cap: usize) -> Vec<PathBuf> {
+pub(crate) fn collect_sorted_json_files(dir: &Path, prefix: &str, cap: usize) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -1354,7 +1370,10 @@ fn process_opencode_parts(
     metrics.total_input_tokens += part_chars / 4;
 }
 
-fn find_opencode_storage_dir(target_path: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_opencode_storage_dir(target_path: &Path, session_id: &str) -> Option<PathBuf> {
+    if !is_safe_single_segment_id(session_id) {
+        return None;
+    }
     let session_dir = target_path.parent()?;
     if let Some(grandparent) = session_dir.parent() {
         if let Some(storage) = grandparent.parent() {
@@ -1443,34 +1462,38 @@ fn parse_json_transcript(target_path: &Path) -> io::Result<(TranscriptMetrics, P
             .unwrap_or(&own_file_id);
         let mut loaded_split_messages = false;
 
-        if let Some(storage_dir) = find_opencode_storage_dir(target_path, opencode_session_id) {
-            let msg_dir = storage_dir.join("message").join(opencode_session_id);
-            let msg_files = collect_sorted_json_files(&msg_dir, "msg_", MAX_OPENCODE_MESSAGES);
-            if !msg_files.is_empty() {
-                loaded_split_messages = true;
-                diagnostics.total_non_empty_lines = msg_files.len();
-                diagnostics.valid_json_lines = msg_files.len();
-                let part_root = storage_dir.join("part");
+        if is_safe_single_segment_id(opencode_session_id) {
+            if let Some(storage_dir) = find_opencode_storage_dir(target_path, opencode_session_id) {
+                let msg_dir = storage_dir.join("message").join(opencode_session_id);
+                let msg_files = collect_sorted_json_files(&msg_dir, "msg_", MAX_OPENCODE_MESSAGES);
+                if !msg_files.is_empty() {
+                    loaded_split_messages = true;
+                    diagnostics.total_non_empty_lines = msg_files.len();
+                    diagnostics.valid_json_lines = msg_files.len();
+                    let part_root = storage_dir.join("part");
 
-                for msg_path in msg_files {
-                    let Ok(msg_val) = read_json_bounded(&msg_path, MAX_OPENCODE_MESSAGE_BYTES)
-                    else {
-                        diagnostics.malformed_json_lines += 1;
-                        metrics.total_turns += 1;
-                        continue;
-                    };
-                    let before_assistant = metrics.assistant_turns;
-                    process_turn_value(&msg_val, &mut metrics, &mut diagnostics, &mut state);
-                    let is_assistant_turn = metrics.assistant_turns > before_assistant;
-                    if let Some(msg_id) = msg_val.get("id").and_then(|v| v.as_str()) {
-                        let part_dir = part_root.join(msg_id);
-                        if part_dir.is_dir() {
-                            process_opencode_parts(
-                                &part_dir,
-                                is_assistant_turn,
-                                &mut metrics,
-                                &mut state,
-                            );
+                    for msg_path in msg_files {
+                        let Ok(msg_val) = read_json_bounded(&msg_path, MAX_OPENCODE_MESSAGE_BYTES)
+                        else {
+                            diagnostics.malformed_json_lines += 1;
+                            metrics.total_turns += 1;
+                            continue;
+                        };
+                        let before_assistant = metrics.assistant_turns;
+                        process_turn_value(&msg_val, &mut metrics, &mut diagnostics, &mut state);
+                        let is_assistant_turn = metrics.assistant_turns > before_assistant;
+                        if let Some(msg_id) = msg_val.get("id").and_then(|v| v.as_str()) {
+                            if is_safe_single_segment_id(msg_id) {
+                                let part_dir = part_root.join(msg_id);
+                                if part_dir.is_dir() {
+                                    process_opencode_parts(
+                                        &part_dir,
+                                        is_assistant_turn,
+                                        &mut metrics,
+                                        &mut state,
+                                    );
+                                }
+                            }
                         }
                     }
                 }

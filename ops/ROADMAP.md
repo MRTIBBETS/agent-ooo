@@ -59,7 +59,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
   - Emit OASIS SARIF v2.1.0 diagnostics from `ooo detox` and `ooo hook check` for native GitHub Code Scanning / Security tab integration without breaking existing `--json` or terminal outputs.
 - [x] **E2. Built-In Updater Multi-Binary Parity (`agent-ooo update`) & Windows Release Target (`Cycle 19`):**
   - Upgrade `agent-ooo update` to verify `.sha256` digests and atomically update `agent-ooo`, `ooo`, and `agent-ooo-mcp` together, and add `x86_64-pc-windows-msvc` release archives across CI/release workflows.
-- [ ] **E3. JSON & Split-Storage In-Place Transcript Scrubbing (`ooo detox --redact-in-place`):**
+- [x] **E3. JSON & Split-Storage In-Place Transcript Scrubbing (`ooo detox --redact-in-place`) (`Cycle 20`):**
   - Extend `scrub.rs` beyond `.jsonl` logs to safely scrub leaked credentials in `.json` and split-storage sessions (Gemini CLI, Zed AI, OpenCode) with `blake3`-verified `.bak` backups.
 - [ ] **E4. Historical Fleet Telemetry Snapshot & Regression Gate (`ooo checkin --all --trend`):**
   - Persist compact host fleet vitals snapshots to evaluate Rot Index, loop lock, and token spend trends across sessions with configurable exit thresholds for CI/automation.

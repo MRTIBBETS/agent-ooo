@@ -1,10 +1,12 @@
 use super::rules::CustomRuleSet;
+use crate::checkin::parser::MAX_JSON_TRANSCRIPT_BYTES;
+use crate::detox::scrub::{has_json_extension, read_bounded_bytes, resolve_in_place_targets};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Cursor};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -411,28 +413,14 @@ fn scan_json_value(
     }
 }
 
-/// Streams a transcript file in constant memory and returns deduplicated, masked secret findings.
-/// Automatically prefers a sibling `transcript_full.jsonl` when `path` is `transcript.jsonl`.
-pub fn scan_transcript_secrets(path: &Path) -> crate::Result<TranscriptScanReport> {
-    scan_transcript_secrets_with_rules(path, &CustomRuleSet::empty())
-}
-
-/// Streams a transcript file in constant memory using built-in and custom rules,
-/// returning deduplicated, masked secret findings.
-pub fn scan_transcript_secrets_with_rules(
-    path: &Path,
+fn scan_streaming_reader<R: BufRead>(
+    mut reader: R,
     rules: &CustomRuleSet,
-) -> crate::Result<TranscriptScanReport> {
-    let target_path = crate::checkin::discovery::resolve_scan_target(path);
-    let session_id = crate::checkin::discovery::session_id_for(&target_path);
-
-    let file = File::open(&target_path)?;
-    let mut reader = BufReader::new(file);
-
-    let mut index_by_hash: HashMap<blake3::Hash, usize> = HashMap::new();
-    let mut findings: Vec<SecretFinding> = Vec::new();
-    let mut lines_scanned = 0;
-    let mut total_occurrences = 0;
+    index_by_hash: &mut HashMap<blake3::Hash, usize>,
+    findings: &mut Vec<SecretFinding>,
+    total_occurrences: &mut usize,
+    lines_scanned: &mut usize,
+) -> crate::Result<()> {
     let mut line = String::new();
     let mut line_num = 0usize;
 
@@ -447,7 +435,7 @@ pub fn scan_transcript_secrets_with_rules(
         if line.trim().is_empty() {
             continue;
         }
-        lines_scanned += 1;
+        *lines_scanned += 1;
 
         let line_bytes = line.as_bytes();
         if !has_secret_candidate_with_rules(line_bytes, rules)
@@ -461,9 +449,9 @@ pub fn scan_transcript_secrets_with_rules(
                 &value,
                 line_num,
                 rules,
-                &mut index_by_hash,
-                &mut findings,
-                &mut total_occurrences,
+                index_by_hash,
+                findings,
+                total_occurrences,
             );
         } else {
             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
@@ -471,11 +459,88 @@ pub fn scan_transcript_secrets_with_rules(
                 trimmed,
                 line_num,
                 rules,
-                &mut index_by_hash,
-                &mut findings,
-                &mut total_occurrences,
+                index_by_hash,
+                findings,
+                total_occurrences,
             );
         }
+    }
+
+    Ok(())
+}
+
+/// Streams a transcript file in constant memory and returns deduplicated, masked secret findings.
+/// Automatically prefers a sibling `transcript_full.jsonl` when `path` is `transcript.jsonl`.
+pub fn scan_transcript_secrets(path: &Path) -> crate::Result<TranscriptScanReport> {
+    scan_transcript_secrets_with_rules(path, &CustomRuleSet::empty())
+}
+
+/// Streams a transcript file in constant memory using built-in and custom rules
+/// (or reads bounded `.json` and OpenCode split-storage files), returning deduplicated,
+/// masked secret findings.
+pub fn scan_transcript_secrets_with_rules(
+    path: &Path,
+    rules: &CustomRuleSet,
+) -> crate::Result<TranscriptScanReport> {
+    let target_path = crate::checkin::discovery::resolve_scan_target(path);
+    let session_id = crate::checkin::discovery::session_id_for(&target_path);
+
+    let mut index_by_hash: HashMap<blake3::Hash, usize> = HashMap::new();
+    let mut findings: Vec<SecretFinding> = Vec::new();
+    let mut lines_scanned = 0usize;
+    let mut total_occurrences = 0usize;
+
+    if has_json_extension(&target_path) {
+        let targets = resolve_in_place_targets(&target_path);
+        for sub_target in targets {
+            if has_json_extension(&sub_target) {
+                let raw_bytes = read_bounded_bytes(&sub_target, MAX_JSON_TRANSCRIPT_BYTES)?;
+
+                if let Ok(value) = serde_json::from_slice::<Value>(&raw_bytes) {
+                    lines_scanned += raw_bytes
+                        .split(|&b| b == b'\n')
+                        .filter(|l| !l.iter().all(|b| b.is_ascii_whitespace()))
+                        .count();
+                    scan_json_value(
+                        &value,
+                        1,
+                        rules,
+                        &mut index_by_hash,
+                        &mut findings,
+                        &mut total_occurrences,
+                    );
+                } else {
+                    scan_streaming_reader(
+                        BufReader::new(Cursor::new(&raw_bytes)),
+                        rules,
+                        &mut index_by_hash,
+                        &mut findings,
+                        &mut total_occurrences,
+                        &mut lines_scanned,
+                    )?;
+                }
+            } else {
+                let file = File::open(&sub_target)?;
+                scan_streaming_reader(
+                    BufReader::new(file),
+                    rules,
+                    &mut index_by_hash,
+                    &mut findings,
+                    &mut total_occurrences,
+                    &mut lines_scanned,
+                )?;
+            }
+        }
+    } else {
+        let file = File::open(&target_path)?;
+        scan_streaming_reader(
+            BufReader::new(file),
+            rules,
+            &mut index_by_hash,
+            &mut findings,
+            &mut total_occurrences,
+            &mut lines_scanned,
+        )?;
     }
 
     Ok(TranscriptScanReport {
@@ -768,5 +833,65 @@ pattern = 'sk-ant-[A-Za-z0-9_\-]{20,}:EXT'
         assert_eq!(report.distinct_secrets, 1);
         assert_eq!(report.findings[0].secret_type, "stripe_restricted_key");
         assert_eq!(report.findings[0].masked_preview, "rk_live...cdef");
+    }
+
+    #[test]
+    fn test_scan_pretty_json_unicode_escape_and_opencode_split_storage() {
+        let dir = tempfile::TempDir::new().unwrap();
+
+        // 1. Pretty-printed .json with \uXXXX escape
+        let gem_json = dir.path().join("session-gem.json");
+        std::fs::write(
+            &gem_json,
+            concat!(
+                "{\n",
+                "  \"sessionId\": \"gem-scan-1\",\n",
+                "  \"messages\": [\n",
+                "    {\"type\": \"gemini\", \"content\": \"escaped \\u0073k-ant-api03-AbCdEfGhIjKlMnOpQrStUvWx\"}\n",
+                "  ]\n",
+                "}\n"
+            ),
+        )
+        .unwrap();
+        let gem_report = scan_transcript_secrets(&gem_json).unwrap();
+        assert_eq!(gem_report.session_id, "session-gem");
+        assert_eq!(gem_report.total_occurrences, 1);
+        assert_eq!(gem_report.distinct_secrets, 1);
+        assert_eq!(gem_report.findings[0].secret_type, "anthropic_api_key");
+        assert!(gem_report.lines_scanned >= 5);
+
+        // 2. OpenCode split-storage (ses_ + msg_ + prt_)
+        let oc_storage = dir.path().join("opencode/storage");
+        let ses_path = oc_storage.join("session/proj-x/ses_scan_1.json");
+        let msg_dir = oc_storage.join("message/ses_scan_1");
+        let part_dir = oc_storage.join("part/msg_001");
+        std::fs::create_dir_all(ses_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&msg_dir).unwrap();
+        std::fs::create_dir_all(&part_dir).unwrap();
+
+        std::fs::write(&ses_path, r#"{"id":"ses_scan_1"}"#).unwrap();
+        std::fs::write(
+            msg_dir.join("msg_001.json"),
+            r#"{"id":"msg_001","sessionID":"ses_scan_1","content":"aws=AKIAABCDEFGHIJKLMNOP"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            part_dir.join("prt_001.json"),
+            "{\n  \"id\": \"prt_001\",\n  \"type\": \"tool\",\n  \"output\": \"gh=ghp_abcdefghijklmnopqrstuvwxyz0123456789\"\n}\n",
+        )
+        .unwrap();
+
+        let oc_report = scan_transcript_secrets(&ses_path).unwrap();
+        assert_eq!(oc_report.session_id, "ses_scan_1");
+        assert_eq!(oc_report.scanned_path, ses_path.to_string_lossy());
+        assert_eq!(oc_report.total_occurrences, 2);
+        assert_eq!(oc_report.distinct_secrets, 2);
+
+        // 3. Oversized .json (> 16 MB) is rejected cleanly
+        let huge_json = dir.path().join("huge_scan.json");
+        let f = File::create(&huge_json).unwrap();
+        f.set_len((MAX_JSON_TRANSCRIPT_BYTES as u64) + 128).unwrap();
+        let err = scan_transcript_secrets(&huge_json).unwrap_err();
+        assert!(err.to_string().contains("byte limit"));
     }
 }

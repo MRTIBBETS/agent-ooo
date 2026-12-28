@@ -3036,4 +3036,112 @@ pattern = 'xoxb-[0-9A-Za-z-]{20,}'
         let doctor_report = doctor::diagnose_candidates(&candidates, 100);
         print_doctor_report(&doctor_report);
     }
+
+    #[test]
+    fn test_cli_detox_in_place_json_and_opencode_split_storage() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let rules = agent_ooo_core::detox::rules::CustomRuleSet::empty();
+
+        // 1. Gemini CLI pretty-printed .json
+        let gem_path = dir.path().join("session-gem-cli.json");
+        let raw_ant = concat!("sk-ant-", "api03-AbCdEfGhIjKlMnOpQrStUvWx");
+        std::fs::write(
+            &gem_path,
+            format!(
+                "{{\n  \"sessionId\": \"gem-cli-1\",\n  \"messages\": [\n    {{\"type\": \"gemini\", \"content\": \"secret={raw_ant}\"}}\n  ]\n}}\n"
+            ),
+        )
+        .unwrap();
+        handle_detox_in_place_with_format(
+            Some(&gem_path.to_string_lossy()),
+            true,
+            false,
+            true,
+            OutputFormat::Json,
+            dir.path(),
+            &rules,
+        )
+        .expect("Gemini CLI JSON in-place detox");
+        assert!(dir.path().join("session-gem-cli.json.bak").is_file());
+        let gem_post =
+            agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(&gem_path, &rules)
+                .unwrap();
+        assert_eq!(gem_post.total_occurrences, 0);
+
+        // 2. Zed AI pretty-printed .json (SARIF format)
+        let zed_path = dir.path().join("zed-thread.json");
+        let raw_aws = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+        std::fs::write(
+            &zed_path,
+            format!(
+                "{{\n  \"thread\": {{\n    \"id\": \"zed-t1\",\n    \"messages\": [\n      {{\"role\": \"user\", \"segments\": [{{\"type\": \"text\", \"text\": \"aws={raw_aws}\"}}]}}\n    ]\n  }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        handle_detox_in_place_with_format(
+            Some(&zed_path.to_string_lossy()),
+            true,
+            false,
+            true,
+            OutputFormat::Sarif,
+            dir.path(),
+            &rules,
+        )
+        .expect("Zed AI JSON in-place detox SARIF");
+        assert!(dir.path().join("zed-thread.json.bak").is_file());
+        let zed_post =
+            agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(&zed_path, &rules)
+                .unwrap();
+        assert_eq!(zed_post.total_occurrences, 0);
+
+        // 3. OpenCode split-storage session
+        let oc_storage = dir.path().join("opencode/storage");
+        let ses_path = oc_storage.join("session/proj-x/ses_cli_1.json");
+        let msg_dir = oc_storage.join("message/ses_cli_1");
+        let part_dir = oc_storage.join("part/msg_001");
+        std::fs::create_dir_all(ses_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&msg_dir).unwrap();
+        std::fs::create_dir_all(&part_dir).unwrap();
+
+        let msg_path = msg_dir.join("msg_001.json");
+        let prt_path = part_dir.join("prt_001.json");
+        let raw_gh = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+
+        std::fs::write(
+            &ses_path,
+            r#"{"id":"ses_cli_1","modelID":"claude-3-5-sonnet"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &msg_path,
+            r#"{"id":"msg_001","sessionID":"ses_cli_1","role":"assistant"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &prt_path,
+            format!(
+                "{{\n  \"id\": \"prt_001\",\n  \"messageID\": \"msg_001\",\n  \"sessionID\": \"ses_cli_1\",\n  \"type\": \"tool\",\n  \"state\": {{\"output\": \"gh={raw_gh}\"}}\n}}\n"
+            ),
+        )
+        .unwrap();
+
+        handle_detox_in_place_with_format(
+            Some(&ses_path.to_string_lossy()),
+            true,
+            false,
+            true,
+            OutputFormat::Json,
+            dir.path(),
+            &rules,
+        )
+        .expect("OpenCode split-storage in-place detox");
+        assert!(!ses_path.with_file_name("ses_cli_1.json.bak").exists());
+        assert!(!msg_path.with_file_name("msg_001.json.bak").exists());
+        assert!(prt_path.with_file_name("prt_001.json.bak").is_file());
+
+        let oc_post =
+            agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(&ses_path, &rules)
+                .unwrap();
+        assert_eq!(oc_post.total_occurrences, 0);
+    }
 }
