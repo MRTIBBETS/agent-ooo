@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod doctor;
 pub mod fleet;
 pub mod parser;
+pub mod trend;
 pub mod triage;
 
 use serde::{Deserialize, Serialize};

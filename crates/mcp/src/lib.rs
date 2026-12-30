@@ -1,4 +1,4 @@
-use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, triage};
+use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, trend, triage};
 use agent_ooo_core::detox::{exporter, pipeline as detox_pipeline, rules, sanitizer};
 use agent_ooo_core::discharge::pipeline as discharge_pipeline;
 use agent_ooo_core::reset::{pipeline as reset_pipeline, serializer};
@@ -155,6 +155,54 @@ fn tool_definitions() -> Value {
                     "all_sessions": {
                         "type": "boolean",
                         "description": "When true, aggregates machine-wide fleet vitals, Guest Condition distribution, Rot Index metrics, model tier mix, subagent parent-child attribution rollups, and cumulative API token + USD spend across all 10 discovered harnesses."
+                    },
+                    "trend": {
+                        "type": "boolean",
+                        "description": "When true (requires all_sessions: true), loads historical fleet snapshots, computes delta vs previous and rolling baseline, evaluates optional regression thresholds, and optionally persists the new snapshot."
+                    },
+                    "history_path": {
+                        "type": "string",
+                        "description": "Optional path to the fleet history JSONL file when trend is true. Defaults to workspace_dir/.agent-ooo/fleet_history.jsonl."
+                    },
+                    "workspace_dir": {
+                        "type": "string",
+                        "description": "Workspace directory containing .agent-ooo/fleet_history.jsonl when trend is true and history_path is omitted. Defaults to the current working directory."
+                    },
+                    "save_snapshot": {
+                        "type": "boolean",
+                        "description": "When trend is true, controls whether the new snapshot is persisted to history_path (default: true)."
+                    },
+                    "max_avg_rot": {
+                        "type": "number",
+                        "description": "Regression gate threshold: maximum allowed fleet average Rot Index."
+                    },
+                    "max_rot_index": {
+                        "type": "number",
+                        "description": "Regression gate threshold: maximum allowed single-session Rot Index."
+                    },
+                    "max_rot_delta": {
+                        "type": "number",
+                        "description": "Regression gate threshold: maximum allowed increase in fleet average Rot Index vs previous snapshot."
+                    },
+                    "max_loop_locks": {
+                        "type": "integer",
+                        "description": "Regression gate threshold: maximum allowed loop-locked sessions in the fleet."
+                    },
+                    "max_loop_lock_delta": {
+                        "type": "integer",
+                        "description": "Regression gate threshold: maximum allowed increase in loop-locked sessions vs previous snapshot."
+                    },
+                    "max_spend_usd": {
+                        "type": "number",
+                        "description": "Regression gate threshold: maximum allowed total estimated fleet spend in USD."
+                    },
+                    "max_spend_delta_usd": {
+                        "type": "number",
+                        "description": "Regression gate threshold: maximum allowed increase in estimated fleet spend (USD) vs previous snapshot."
+                    },
+                    "max_tokens_delta": {
+                        "type": "integer",
+                        "description": "Regression gate threshold: maximum allowed increase in uncached tokens vs previous snapshot."
                     }
                 },
                 "additionalProperties": false
@@ -313,6 +361,50 @@ fn handle_tool_call(id: Value, params: &Value) -> Value {
     }
 }
 
+fn optional_f64(args: &Value, key: &str) -> anyhow::Result<Option<f64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("Invalid {key}: expected a number")),
+    }
+}
+
+fn optional_usize(args: &Value, key: &str) -> anyhow::Result<Option<usize>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| anyhow::anyhow!("Invalid {key}: expected a non-negative integer"))?;
+            let converted = usize::try_from(n)
+                .map_err(|_| anyhow::anyhow!("Invalid {key}: integer out of range"))?;
+            Ok(Some(converted))
+        }
+    }
+}
+
+fn optional_i64(args: &Value, key: &str) -> anyhow::Result<Option<i64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("Invalid {key}: expected an integer")),
+    }
+}
+
+fn optional_u64(args: &Value, key: &str) -> anyhow::Result<Option<u64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("Invalid {key}: expected a non-negative integer")),
+    }
+}
+
 fn execute_checkin(args: &Value) -> anyhow::Result<Value> {
     let doctor_mode = args
         .get("doctor")
@@ -322,9 +414,48 @@ fn execute_checkin(args: &Value) -> anyhow::Result<Value> {
         .get("all_sessions")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let trend_mode = args.get("trend").and_then(|v| v.as_bool()).unwrap_or(false);
 
     if doctor_mode && all_sessions {
         anyhow::bail!("doctor and all_sessions cannot both be true");
+    }
+    if doctor_mode && trend_mode {
+        anyhow::bail!("doctor and trend cannot both be true");
+    }
+    if trend_mode && !all_sessions {
+        anyhow::bail!("trend requires all_sessions to be true");
+    }
+
+    if all_sessions && trend_mode {
+        let workspace_dir = match args.get("workspace_dir").and_then(|v| v.as_str()) {
+            Some(p) => PathBuf::from(p),
+            None => env::current_dir()?,
+        };
+        let history_path = args
+            .get("history_path")
+            .and_then(|v| v.as_str())
+            .map(PathBuf::from);
+        let save_snapshot = args
+            .get("save_snapshot")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let thresholds = trend::TrendThresholds {
+            max_avg_rot: optional_f64(args, "max_avg_rot")?,
+            max_rot_index: optional_f64(args, "max_rot_index")?,
+            max_rot_delta: optional_f64(args, "max_rot_delta")?,
+            max_loop_locks: optional_usize(args, "max_loop_locks")?,
+            max_loop_lock_delta: optional_i64(args, "max_loop_lock_delta")?,
+            max_spend_usd: optional_f64(args, "max_spend_usd")?,
+            max_spend_delta_usd: optional_f64(args, "max_spend_delta_usd")?,
+            max_tokens_delta: optional_u64(args, "max_tokens_delta")?,
+        };
+        let trend_report = trend::run_fleet_trend(
+            &workspace_dir,
+            history_path.as_deref(),
+            save_snapshot,
+            thresholds,
+        )?;
+        return Ok(serde_json::to_value(trend_report)?);
     }
 
     if all_sessions {
@@ -1073,5 +1204,155 @@ pattern = 'xoxb-[0-9A-Za-z-]{20,}'
                 .unwrap();
         assert_eq!(spa_json["detox"]["redactions_count"], 2);
         assert_eq!(spa_json["secrets"]["distinct_secrets"], 2);
+    }
+
+    #[test]
+    fn checkin_trend_schema_validation_and_execution() {
+        let list_resp =
+            handle_jsonrpc_message(r#"{"jsonrpc":"2.0","id":200,"method":"tools/list"}"#).unwrap();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        let checkin_tool = tools.iter().find(|t| t["name"] == "checkin").unwrap();
+        let props = &checkin_tool["inputSchema"]["properties"];
+
+        assert_eq!(props["trend"]["type"], "boolean");
+        assert_eq!(props["history_path"]["type"], "string");
+        assert_eq!(props["workspace_dir"]["type"], "string");
+        assert_eq!(props["save_snapshot"]["type"], "boolean");
+        for num_prop in [
+            "max_avg_rot",
+            "max_rot_index",
+            "max_rot_delta",
+            "max_spend_usd",
+            "max_spend_delta_usd",
+        ] {
+            assert_eq!(props[num_prop]["type"], "number");
+        }
+        for int_prop in ["max_loop_locks", "max_loop_lock_delta", "max_tokens_delta"] {
+            assert_eq!(props[int_prop]["type"], "integer");
+        }
+
+        // trend without all_sessions fails cleanly
+        let no_all_req = json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "checkin",
+                "arguments": {
+                    "trend": true
+                }
+            }
+        });
+        let no_all_resp = handle_jsonrpc_message(&no_all_req.to_string()).unwrap();
+        assert_eq!(no_all_resp["result"]["isError"], true);
+        assert!(no_all_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("trend requires all_sessions to be true"));
+
+        // doctor + trend fails cleanly
+        let doctor_trend_req = json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": {
+                "name": "checkin",
+                "arguments": {
+                    "doctor": true,
+                    "trend": true
+                }
+            }
+        });
+        let doctor_trend_resp = handle_jsonrpc_message(&doctor_trend_req.to_string()).unwrap();
+        assert_eq!(doctor_trend_resp["result"]["isError"], true);
+        assert!(doctor_trend_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("doctor and trend cannot both be true"));
+
+        // Valid execution with isolated temp history_path + save_snapshot: true then false
+        let dir = TempDir::new().unwrap();
+        let history_path = dir.path().join("custom_fleet_history.jsonl");
+        let trend_req_1 = json!({
+            "jsonrpc": "2.0",
+            "id": 203,
+            "method": "tools/call",
+            "params": {
+                "name": "checkin",
+                "arguments": {
+                    "all_sessions": true,
+                    "trend": true,
+                    "history_path": history_path.to_string_lossy(),
+                    "save_snapshot": true,
+                    "max_avg_rot": 10.0,
+                    "max_loop_locks": 100000
+                }
+            }
+        });
+        let trend_resp_1 = handle_jsonrpc_message(&trend_req_1.to_string()).unwrap();
+        assert_eq!(trend_resp_1["result"]["isError"], false);
+        let trend_json_1: Value = serde_json::from_str(
+            trend_resp_1["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(trend_json_1["snapshot_persisted"], true);
+        assert_eq!(trend_json_1["prior_snapshots_count"], 0);
+        assert_eq!(trend_json_1["retained_snapshots_count"], 1);
+        assert!(trend_json_1["delta_vs_previous"].is_null());
+        assert!(trend_json_1["rolling_baseline"].is_null());
+        assert_eq!(trend_json_1["gate"]["configured"], true);
+        assert_eq!(trend_json_1["gate"]["passed"], true);
+        assert!(history_path.is_file());
+
+        // Second call with save_snapshot: false computes delta + rolling baseline without increasing retained count
+        let trend_req_2 = json!({
+            "jsonrpc": "2.0",
+            "id": 204,
+            "method": "tools/call",
+            "params": {
+                "name": "checkin",
+                "arguments": {
+                    "all_sessions": true,
+                    "trend": true,
+                    "history_path": history_path.to_string_lossy(),
+                    "save_snapshot": false
+                }
+            }
+        });
+        let trend_resp_2 = handle_jsonrpc_message(&trend_req_2.to_string()).unwrap();
+        assert_eq!(trend_resp_2["result"]["isError"], false);
+        let trend_json_2: Value = serde_json::from_str(
+            trend_resp_2["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(trend_json_2["snapshot_persisted"], false);
+        assert_eq!(trend_json_2["prior_snapshots_count"], 1);
+        assert_eq!(trend_json_2["retained_snapshots_count"], 1);
+        assert!(trend_json_2["delta_vs_previous"].is_object());
+        assert!(trend_json_2["rolling_baseline"].is_object());
+        assert_eq!(trend_json_2["rolling_baseline"]["window_size"], 1);
+
+        // Negative threshold is rejected cleanly with isError: true
+        let bad_threshold_req = json!({
+            "jsonrpc": "2.0",
+            "id": 205,
+            "method": "tools/call",
+            "params": {
+                "name": "checkin",
+                "arguments": {
+                    "all_sessions": true,
+                    "trend": true,
+                    "history_path": history_path.to_string_lossy(),
+                    "save_snapshot": false,
+                    "max_avg_rot": -0.5
+                }
+            }
+        });
+        let bad_threshold_resp = handle_jsonrpc_message(&bad_threshold_req.to_string()).unwrap();
+        assert_eq!(bad_threshold_resp["result"]["isError"], true);
     }
 }

@@ -3,7 +3,7 @@ pub mod card;
 pub mod hook;
 pub mod updater;
 
-use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, triage};
+use agent_ooo_core::checkin::{discovery, doctor, fleet, parser, trend, triage};
 use agent_ooo_core::detox::pipeline as detox_pipeline;
 use agent_ooo_core::discharge::pipeline as discharge_pipeline;
 use agent_ooo_core::reset::pipeline as reset_pipeline;
@@ -75,6 +75,39 @@ pub enum Commands {
         /// Output machine-readable JSON
         #[arg(long)]
         json: bool,
+        /// Persist a fleet history snapshot, compute trend deltas, and evaluate regression gates (requires --all)
+        #[arg(long)]
+        trend: bool,
+        /// Optional path to the fleet history JSONL file (defaults to .agent-ooo/fleet_history.jsonl)
+        #[arg(long)]
+        history: Option<String>,
+        /// Evaluate trend deltas and regression gates without writing a new snapshot to history
+        #[arg(long)]
+        no_save: bool,
+        /// Regression gate: maximum allowed fleet average Rot Index
+        #[arg(long, allow_negative_numbers = true)]
+        max_avg_rot: Option<f64>,
+        /// Regression gate: maximum allowed single-session Rot Index in the fleet
+        #[arg(long, allow_negative_numbers = true)]
+        max_rot: Option<f64>,
+        /// Regression gate: maximum allowed increase in fleet average Rot Index vs previous snapshot
+        #[arg(long, allow_negative_numbers = true)]
+        max_rot_delta: Option<f64>,
+        /// Regression gate: maximum allowed loop-locked sessions in the fleet
+        #[arg(long)]
+        max_loop_locks: Option<usize>,
+        /// Regression gate: maximum allowed increase in loop-locked sessions vs previous snapshot
+        #[arg(long, allow_negative_numbers = true)]
+        max_loop_lock_delta: Option<i64>,
+        /// Regression gate: maximum allowed total estimated fleet spend in USD
+        #[arg(long, allow_negative_numbers = true)]
+        max_spend_usd: Option<f64>,
+        /// Regression gate: maximum allowed increase in estimated fleet spend (USD) vs previous snapshot
+        #[arg(long, allow_negative_numbers = true)]
+        max_spend_delta_usd: Option<f64>,
+        /// Regression gate: maximum allowed increase in uncached tokens vs previous snapshot
+        #[arg(long)]
+        max_tokens_delta: Option<u64>,
     },
     /// Step 2: Strip ANSI noise, mask secrets, and offload massive payloads.
     #[command(display_order = 3)]
@@ -202,9 +235,46 @@ pub fn run() -> anyhow::Result<()> {
             doctor,
             all,
             json,
+            trend,
+            history,
+            no_save,
+            max_avg_rot,
+            max_rot,
+            max_rot_delta,
+            max_loop_locks,
+            max_loop_lock_delta,
+            max_spend_usd,
+            max_spend_delta_usd,
+            max_tokens_delta,
         }) => {
+            let thresholds = trend::TrendThresholds {
+                max_avg_rot: *max_avg_rot,
+                max_rot_index: *max_rot,
+                max_rot_delta: *max_rot_delta,
+                max_loop_locks: *max_loop_locks,
+                max_loop_lock_delta: *max_loop_lock_delta,
+                max_spend_usd: *max_spend_usd,
+                max_spend_delta_usd: *max_spend_delta_usd,
+                max_tokens_delta: *max_tokens_delta,
+            };
             validate_checkin_flags(*card, *doctor, *all, *json, transcript.is_some())?;
-            if *all {
+            validate_checkin_trend_flags(*all, *trend, history.is_some(), *no_save, &thresholds)?;
+            if *all && *trend {
+                if !*json {
+                    println!(
+                        "{} Scanning machine-wide agent fleet vitals and evaluating trend...",
+                        "[CHECKIN FLEET TREND]".bold().green()
+                    );
+                }
+                let current_dir = env::current_dir()?;
+                let trend_report = trend::run_fleet_trend(
+                    &current_dir,
+                    history.as_deref().map(std::path::Path::new),
+                    !*no_save,
+                    thresholds,
+                )?;
+                emit_fleet_trend_report(&trend_report, *json)?;
+            } else if *all {
                 if !*json {
                     println!(
                         "{} Scanning machine-wide agent fleet vitals...",
@@ -764,6 +834,114 @@ fn validate_checkin_flags(
     }
     if card && json {
         anyhow::bail!("--card and --json cannot be used together");
+    }
+    Ok(())
+}
+
+fn validate_checkin_trend_flags(
+    all: bool,
+    trend: bool,
+    has_history: bool,
+    no_save: bool,
+    thresholds: &trend::TrendThresholds,
+) -> anyhow::Result<()> {
+    if trend && !all {
+        anyhow::bail!("--trend requires --all");
+    }
+    if !trend && has_history {
+        anyhow::bail!("--history requires --trend");
+    }
+    if !trend && no_save {
+        anyhow::bail!("--no-save requires --trend");
+    }
+    if !trend && !thresholds.is_empty() {
+        anyhow::bail!("--max-* regression gate flags require --trend");
+    }
+    thresholds.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(())
+}
+
+fn format_signed_usd(delta: f64) -> String {
+    if delta >= 0.0 {
+        format!("+${delta:.4}")
+    } else {
+        format!("-${:.4}", delta.abs())
+    }
+}
+
+fn print_fleet_trend_report(report: &trend::FleetTrendReport) {
+    print_fleet_report(&report.fleet);
+
+    println!("\nTrend Analysis:");
+    if let Some(delta) = &report.delta_vs_previous {
+        println!(
+            "  Delta vs Previous (epoch {}): Avg Rot {:+.2} | Max Rot {:+.2} | Loop Locks {:+} | Uncached Tokens {:+} | Est. Spend {}",
+            delta.previous_timestamp_epoch_secs,
+            delta.avg_rot_index_delta,
+            delta.max_rot_index_delta,
+            delta.loop_lock_sessions_delta,
+            delta.total_uncached_tokens_delta,
+            format_signed_usd(delta.total_estimated_cost_usd_delta),
+        );
+    } else {
+        println!("  Delta vs Previous: baseline (no prior snapshots)");
+    }
+
+    if let Some(baseline) = &report.rolling_baseline {
+        println!(
+            "  Rolling Baseline (last {} snapshot(s)): Avg Rot {:.2} | Max Rot {:.2} | Avg Loop Locks {:.2} | Avg Uncached Tokens {:.0} | Avg Spend ${:.4}",
+            baseline.window_size,
+            baseline.avg_rot_index,
+            baseline.max_rot_index,
+            baseline.avg_loop_lock_sessions,
+            baseline.avg_uncached_tokens,
+            baseline.avg_estimated_cost_usd,
+        );
+    } else {
+        println!("  Rolling Baseline: none (first snapshot)");
+    }
+
+    let persist_status = if report.snapshot_persisted {
+        "persisted"
+    } else {
+        "no-save (read-only)"
+    };
+    println!(
+        "  History Snapshot: {} | prior: {} | retained: {} | malformed skipped: {} | path: {}",
+        persist_status,
+        report.prior_snapshots_count,
+        report.retained_snapshots_count,
+        report.malformed_history_lines,
+        report.history_path,
+    );
+
+    let gate_badge = if !report.gate.configured {
+        "UNCONFIGURED".dimmed().bold()
+    } else if report.gate.passed {
+        "PASS".green().bold()
+    } else {
+        "FAIL".red().bold()
+    };
+    println!("  Regression Gate: {}", gate_badge);
+    for violation in &report.gate.violations {
+        println!("    - [{}] {}", violation.metric, violation.message);
+    }
+}
+
+fn emit_fleet_trend_report(
+    trend_report: &trend::FleetTrendReport,
+    json: bool,
+) -> anyhow::Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(trend_report)?);
+    } else {
+        print_fleet_trend_report(trend_report);
+    }
+    if !trend_report.gate.passed {
+        anyhow::bail!(
+            "Fleet regression gate failed ({} violation(s)).",
+            trend_report.gate.violations.len()
+        );
     }
     Ok(())
 }
@@ -1491,12 +1669,15 @@ mod tests {
                 doctor,
                 all,
                 json,
+                trend,
+                ..
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!card);
                 assert!(!doctor);
                 assert!(!all);
                 assert!(!json);
+                assert!(!trend);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
@@ -1510,12 +1691,15 @@ mod tests {
                 doctor,
                 all,
                 json,
+                trend,
+                ..
             }) => {
                 assert_eq!(transcript, None);
                 assert!(card);
                 assert!(!doctor);
                 assert!(!all);
                 assert!(!json);
+                assert!(!trend);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
@@ -1529,12 +1713,15 @@ mod tests {
                 doctor,
                 all,
                 json,
+                trend,
+                ..
             }) => {
                 assert_eq!(transcript, Some("session.jsonl".to_string()));
                 assert!(card);
                 assert!(!doctor);
                 assert!(!all);
                 assert!(!json);
+                assert!(!trend);
             }
             _ => panic!("Expected Commands::Checkin"),
         }
@@ -1551,6 +1738,7 @@ mod tests {
                 doctor,
                 all,
                 json,
+                ..
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!card);
@@ -1570,6 +1758,7 @@ mod tests {
                 doctor,
                 all,
                 json,
+                ..
             }) => {
                 assert_eq!(transcript, Some("path.jsonl".to_string()));
                 assert!(!card);
@@ -1592,6 +1781,7 @@ mod tests {
                 doctor,
                 all,
                 json,
+                ..
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!card);
@@ -1611,6 +1801,7 @@ mod tests {
                 doctor,
                 all,
                 json,
+                ..
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!card);
@@ -1630,6 +1821,7 @@ mod tests {
                 doctor,
                 all,
                 json,
+                ..
             }) => {
                 assert_eq!(transcript, None);
                 assert!(!card);
@@ -3143,5 +3335,160 @@ pattern = 'xoxb-[0-9A-Za-z-]{20,}'
             agent_ooo_core::detox::sanitizer::scan_transcript_secrets_with_rules(&ses_path, &rules)
                 .unwrap();
         assert_eq!(oc_post.total_occurrences, 0);
+    }
+
+    #[test]
+    fn test_cli_checkin_trend_flag_parsing_validation_and_gate_emission() {
+        let cli_trend = Cli::try_parse_from([
+            "ooo",
+            "checkin",
+            "--all",
+            "--trend",
+            "--json",
+            "--no-save",
+            "--history",
+            "/tmp/fleet.jsonl",
+            "--max-avg-rot",
+            "4.5",
+            "--max-rot",
+            "8.0",
+            "--max-rot-delta",
+            "1.5",
+            "--max-loop-locks",
+            "2",
+            "--max-loop-lock-delta",
+            "1",
+            "--max-spend-usd",
+            "12.5",
+            "--max-spend-delta-usd",
+            "3.0",
+            "--max-tokens-delta",
+            "500000",
+        ])
+        .expect("parse checkin --all --trend");
+
+        match cli_trend.command {
+            Some(Commands::Checkin {
+                all,
+                json,
+                trend,
+                history,
+                no_save,
+                max_avg_rot,
+                max_rot,
+                max_rot_delta,
+                max_loop_locks,
+                max_loop_lock_delta,
+                max_spend_usd,
+                max_spend_delta_usd,
+                max_tokens_delta,
+                ..
+            }) => {
+                assert!(all);
+                assert!(json);
+                assert!(trend);
+                assert_eq!(history.as_deref(), Some("/tmp/fleet.jsonl"));
+                assert!(no_save);
+                assert_eq!(max_avg_rot, Some(4.5));
+                assert_eq!(max_rot, Some(8.0));
+                assert_eq!(max_rot_delta, Some(1.5));
+                assert_eq!(max_loop_locks, Some(2));
+                assert_eq!(max_loop_lock_delta, Some(1));
+                assert_eq!(max_spend_usd, Some(12.5));
+                assert_eq!(max_spend_delta_usd, Some(3.0));
+                assert_eq!(max_tokens_delta, Some(500_000));
+            }
+            _ => panic!("Expected Commands::Checkin"),
+        }
+
+        // Validation error cases
+        let empty = trend::TrendThresholds::default();
+        assert!(validate_checkin_trend_flags(true, true, true, true, &empty).is_ok());
+
+        let err_trend_without_all =
+            validate_checkin_trend_flags(false, true, false, false, &empty).unwrap_err();
+        assert!(err_trend_without_all
+            .to_string()
+            .contains("--trend requires --all"));
+
+        let err_history_without_trend =
+            validate_checkin_trend_flags(true, false, true, false, &empty).unwrap_err();
+        assert!(err_history_without_trend
+            .to_string()
+            .contains("--history requires --trend"));
+
+        let err_nosave_without_trend =
+            validate_checkin_trend_flags(true, false, false, true, &empty).unwrap_err();
+        assert!(err_nosave_without_trend
+            .to_string()
+            .contains("--no-save requires --trend"));
+
+        let with_limit = trend::TrendThresholds {
+            max_avg_rot: Some(5.0),
+            ..Default::default()
+        };
+        let err_limit_without_trend =
+            validate_checkin_trend_flags(true, false, false, false, &with_limit).unwrap_err();
+        assert!(err_limit_without_trend
+            .to_string()
+            .contains("--max-* regression gate flags require --trend"));
+
+        let neg_limit = trend::TrendThresholds {
+            max_avg_rot: Some(-1.0),
+            ..Default::default()
+        };
+        assert!(validate_checkin_trend_flags(true, true, false, false, &neg_limit).is_err());
+
+        // Gate failure behavior and JSON serialization
+        let dir = tempfile::TempDir::new().unwrap();
+        let history_path = trend::default_history_path(dir.path());
+        let report_pass = fleet::analyze_candidates(&[], 10);
+        let pass_trend = trend::evaluate_fleet_trend_from_report(
+            report_pass,
+            &history_path,
+            true,
+            trend::TrendThresholds {
+                max_avg_rot: Some(5.0),
+                ..Default::default()
+            },
+            Some(1_700_000_000),
+        )
+        .unwrap();
+        assert!(emit_fleet_trend_report(&pass_trend, true).is_ok());
+        assert!(emit_fleet_trend_report(&pass_trend, false).is_ok());
+
+        // Failing gate emits report and returns Err
+        let mut failing_fleet = fleet::analyze_candidates(&[], 10);
+        failing_fleet.avg_rot_index = 6.5;
+        failing_fleet.max_rot_index = 8.0;
+        failing_fleet.loop_lock_sessions = 2;
+        let fail_trend = trend::evaluate_fleet_trend_from_report(
+            failing_fleet,
+            &history_path,
+            false,
+            trend::TrendThresholds {
+                max_avg_rot: Some(4.0),
+                max_loop_locks: Some(1),
+                ..Default::default()
+            },
+            Some(1_700_000_100),
+        )
+        .unwrap();
+        assert!(!fail_trend.gate.passed);
+        assert_eq!(fail_trend.gate.violations.len(), 2);
+
+        let json_serialized = serde_json::to_string_pretty(&fail_trend).unwrap();
+        let reparsed: serde_json::Value = serde_json::from_str(&json_serialized).unwrap();
+        assert_eq!(reparsed["gate"]["passed"], false);
+        assert_eq!(reparsed["gate"]["violations"].as_array().unwrap().len(), 2);
+
+        let gate_err_json = emit_fleet_trend_report(&fail_trend, true).unwrap_err();
+        assert!(gate_err_json
+            .to_string()
+            .contains("Fleet regression gate failed (2 violation(s))."));
+        let gate_err_text = emit_fleet_trend_report(&fail_trend, false).unwrap_err();
+        assert!(gate_err_text
+            .to_string()
+            .contains("Fleet regression gate failed (2 violation(s))."));
     }
 }

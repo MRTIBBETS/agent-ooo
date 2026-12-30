@@ -61,7 +61,7 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
   - Upgrade `agent-ooo update` to verify `.sha256` digests and atomically update `agent-ooo`, `ooo`, and `agent-ooo-mcp` together, and add `x86_64-pc-windows-msvc` release archives across CI/release workflows.
 - [x] **E3. JSON & Split-Storage In-Place Transcript Scrubbing (`ooo detox --redact-in-place`) (`Cycle 20`):**
   - Extend `scrub.rs` beyond `.jsonl` logs to safely scrub leaked credentials in `.json` and split-storage sessions (Gemini CLI, Zed AI, OpenCode) with `blake3`-verified `.bak` backups.
-- [ ] **E4. Historical Fleet Telemetry Snapshot & Regression Gate (`ooo checkin --all --trend`):**
+- [x] **E4. Historical Fleet Telemetry Snapshot & Regression Gate (`ooo checkin --all --trend`) (`Cycle 21`):**
   - Persist compact host fleet vitals snapshots to evaluate Rot Index, loop lock, and token spend trends across sessions with configurable exit thresholds for CI/automation.
 - [ ] **E5. Release Cut `v0.6.0`:**
   - Bump workspace and manifest versions to `0.6.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.6.0]`, verify release benchmarks and packaging, and publish tag `v0.6.0`.

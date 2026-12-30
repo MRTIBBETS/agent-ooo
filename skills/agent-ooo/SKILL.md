@@ -26,6 +26,7 @@ What it returns:
 * **Cognitive loop lock detection:** Flags identical consecutive `(tool_name, arguments)` intent signatures repeating 3 or more times.
 * **Token and spend ledger:** Reports exact API input, cache read, and output tokens alongside an estimated session cost in USD.
 * **Fleet vitals and FinOps rollup (`--all` / MCP `all_sessions: true`):** Aggregates machine-wide Guest Condition distribution, average/max Rot Index, loop lock counts, harness breakdown, model tier mix, parent-child subagent attribution rollups, top spend sessions, highest rot sessions, and cumulative API token + USD spend across all 10 harnesses (pass `--json` on the CLI for machine-readable output).
+* **Historical fleet trend and regression gates (`--all --trend` / MCP `all_sessions: true, trend: true`):** Persists bounded `.agent-ooo/fleet_history.jsonl` snapshots (256 snapshots / 1 MB cap), computes delta-vs-previous and rolling 10-snapshot baselines, and enforces optional regression gates (`--max-avg-rot`, `--max-rot`, `--max-rot-delta`, `--max-loop-locks`, `--max-loop-lock-delta`, `--max-spend-usd`, `--max-spend-delta-usd`, `--max-tokens-delta`, plus `--history` and `--no-save` / MCP `save_snapshot: false`).
 * **Schema Drift Doctor (`--doctor` / MCP `doctor: true`):** Audits transcript parsing coverage across all 10 harnesses (or a single transcript) to diagnose unrecognized JSONL/JSON schemas, suspected unrecognized tool keys, malformed lines, or missing token/model telemetry.
 
 ```bash
@@ -41,6 +42,10 @@ ooo checkin --card
 # Machine-wide fleet vitals, subagent attribution, and token FinOps rollup across all 10 harnesses
 ooo checkin --all
 ooo checkin --all --json
+
+# Persist fleet telemetry snapshot, compute trend deltas, and gate regressions in CI
+ooo checkin --all --trend
+ooo checkin --all --trend --no-save --max-avg-rot 5.0 --max-loop-locks 0 --json
 
 # Run Schema Drift Doctor across all 10 harnesses (or a single transcript)
 ooo checkin --doctor
