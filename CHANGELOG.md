@@ -8,7 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Added
+- **Cycle 22 (`E5`): Release Cut v0.6.0:**
+  - Bumped `[workspace.package]` `version`, `[workspace.dependencies]` `agent-ooo-core`, `Cargo.lock`, and `server.json` (`version` and `packages[0].version`) to `0.6.0`.
+  - Rolled Cycles 18 (`E1`) through 22 (`E5`) out of `[Unreleased]` into `[0.6.0] - 2027-01-01` in `CHANGELOG.md`.
+  - Pinned CI action examples in `README.md` and `skills/agent-ooo/SKILL.md` to `mrtibbets/agent-ooo@v0.6.0` and updated `action.yml`, `README.md`, and `crates/cli/src/lib.rs` tag examples to `v0.6.0`.
+  - Seeded Phase F (`F1` through `F5`) in `ops/ROADMAP.md` and verified formatting, clippy, and workspace tests (`cargo test --workspace`).
+  - *Self-Review Fix:* Verified full debug and release workspace tests (`149/149` passing), release sanitizer throughput (`520.68 MB/s` clean scan, `879.11 MB/s` clean sanitize, `585.31 MB/s` mixed scan, `226.24 MB/s` mixed sanitize), `cargo package -p agent-ooo-core --locked --allow-dirty` (`36` files, `123.4 KiB` compressed), `cargo package --list` checks for `agent-ooo` and `agent-ooo-mcp`, `sh -n install.sh`, and `ruby -c Formula/agent-ooo.rb`, and finalized release notes prior to tagging `v0.6.0`.
+  - *Context:* Authored by Antigravity Tier-2 Subagent (Flash `de17e0e0`) and reviewed by Coordinator (`7cb9035b`) using Rust 1.99.1 (`58cf8f9c3 2026-10-13`).
 - **Cycle 21 (`E4`): Historical Fleet Telemetry Snapshot & Regression Gate (`ooo checkin --all --trend`):**
   - Created `crates/core/src/checkin/trend.rs` and exported `pub mod trend;` in `crates/core/src/checkin/mod.rs` with compact `FleetSnapshot` (`schema_version = 1`), overflow-safe `i128`-clamped `FleetTrendDelta`, `FleetRollingWindow` (`DEFAULT_ROLLING_WINDOW = 10`), `TrendThresholds`, `TrendViolation`, `TrendGateResult`, and `FleetTrendReport`.
   - Implemented `load_fleet_history` and `persist_fleet_history` for `.agent-ooo/fleet_history.jsonl` with symlink and non-regular-file rejection, `MAX_HISTORY_FILE_BYTES` (`1_048_576`) streaming cap via `BufReader` + `File::take`, bounded `VecDeque` FIFO eviction at `MAX_HISTORY_SNAPSHOTS` (`256`), malformed-line counting, atomic `NamedTempFile` persistence with `sync_all`, and zero `.unwrap()` calls in non-test core code.

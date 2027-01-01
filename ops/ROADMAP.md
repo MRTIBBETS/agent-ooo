@@ -63,5 +63,18 @@ All items are ranked by **user value x distribution leverage / complexity**. Aut
   - Extend `scrub.rs` beyond `.jsonl` logs to safely scrub leaked credentials in `.json` and split-storage sessions (Gemini CLI, Zed AI, OpenCode) with `blake3`-verified `.bak` backups.
 - [x] **E4. Historical Fleet Telemetry Snapshot & Regression Gate (`ooo checkin --all --trend`) (`Cycle 21`):**
   - Persist compact host fleet vitals snapshots to evaluate Rot Index, loop lock, and token spend trends across sessions with configurable exit thresholds for CI/automation.
-- [ ] **E5. Release Cut `v0.6.0`:**
+- [x] **E5. Release Cut `v0.6.0` (`Cycle 22`):**
   - Bump workspace and manifest versions to `0.6.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.6.0]`, verify release benchmarks and packaging, and publish tag `v0.6.0`.
+
+## Phase F: Harness breadth, policy-as-code, & checkpoint diffs (`v0.6.x` -> `v0.7.0`)
+
+- [ ] **F1. Multi-Harness Discovery Expansion (Aider, Continue, Goose) & Coverage Parity:**
+  - Expand `checkin::discovery` and `parser.rs` to auto-discover Aider, Continue, and Goose session transcripts with bounded streaming parsers and Doctor coverage parity.
+- [ ] **F2. Fleet Snapshot Export & GitHub Step Summary Renderer (`ooo checkin --all --format markdown`):**
+  - Render compact fleet vitals, subagent attribution, and trend deltas as clean sentence-case markdown for CI step summaries and PR comments.
+- [ ] **F3. Policy-as-Code Workspace Config (`.agent-ooo/config.toml`):**
+  - Support declarative workspace thresholds, harness exclusions, and canary gate defaults in `.agent-ooo/config.toml` for consistent CLI and CI enforcement.
+- [ ] **F4. Checkpoint Diff & Cross-Session Regression Inspector (`ooo discharge --diff`):**
+  - Compare `.agent-ooo/checkpoint.capnp` environment registers, negative constraints, and loop-severing deltas across sessions to surface regressions before handoff.
+- [ ] **F5. Release Cut `v0.7.0`:**
+  - Bump workspace and manifest versions to `0.7.0`, roll `CHANGELOG.md` `[Unreleased]` into `[0.7.0]`, verify release benchmarks and packaging, and publish tag `v0.7.0`.

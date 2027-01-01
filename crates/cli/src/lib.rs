@@ -172,7 +172,7 @@ pub enum Commands {
         /// Check for updates and verify release asset metadata without downloading or installing
         #[arg(long)]
         check: bool,
-        /// Target a specific release version tag (e.g. v0.5.0)
+        /// Target a specific release version tag (e.g. v0.6.0)
         #[arg(long)]
         version: Option<String>,
     },
@@ -2972,14 +2972,14 @@ mod tests {
         ));
 
         let with_flags =
-            Cli::try_parse_from(["agent-ooo", "update", "--check", "--version", "v0.5.0"])
+            Cli::try_parse_from(["agent-ooo", "update", "--check", "--version", "v0.6.0"])
                 .expect("parse update --check --version");
         assert!(matches!(
             with_flags.command,
             Some(Commands::Update {
                 check: true,
                 version: Some(ref ver),
-            }) if ver == "v0.5.0"
+            }) if ver == "v0.6.0"
         ));
     }
 

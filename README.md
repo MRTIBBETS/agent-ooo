@@ -163,10 +163,10 @@ Run the same canary and secret hygiene gate on pull requests and pushes using th
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0 # Needed so PR base..head commit ranges resolve locally
-- uses: mrtibbets/agent-ooo@v0.5.0
+- uses: mrtibbets/agent-ooo@v0.6.0
 ```
 
-Optional inputs: `warn-only` (`"false"`), `version` (`"latest"` or a release tag such as `"v0.5.0"`), `range` (explicit commit range or SHA), `path` (`"."`), and `binary-path` (skip download when using a prebuilt `ooo` binary). The step exports an `outcome` output (`PASS`, `WARN`, or `BLOCK`) and writes a sanitized summary to `$GITHUB_STEP_SUMMARY`.
+Optional inputs: `warn-only` (`"false"`), `version` (`"latest"` or a release tag such as `"v0.6.0"`), `range` (explicit commit range or SHA), `path` (`"."`), and `binary-path` (skip download when using a prebuilt `ooo` binary). The step exports an `outcome` output (`PASS`, `WARN`, or `BLOCK`) and writes a sanitized summary to `$GITHUB_STEP_SUMMARY`.
 
 To publish findings directly to the GitHub Security tab via GitHub Code Scanning, emit OASIS SARIF v2.1.0 with `ooo hook check --format sarif` (or `ooo hook check --pre-commit --format sarif`) and upload the file with `github/codeql-action/upload-sarif`:
 
@@ -255,7 +255,7 @@ If you installed manually, the built-in updater verifies SHA-256 release checksu
 ```bash
 agent-ooo update
 agent-ooo update --check
-agent-ooo update --version v0.5.0
+agent-ooo update --version v0.6.0
 ooo -y update
 ```
 

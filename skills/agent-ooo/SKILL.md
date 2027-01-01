@@ -274,7 +274,7 @@ Install fast pre-push canary and pre-commit secret hygiene gates that prevent co
    - uses: actions/checkout@v4
      with:
        fetch-depth: 0
-   - uses: mrtibbets/agent-ooo@v0.5.0
+   - uses: mrtibbets/agent-ooo@v0.6.0
      with:
        warn-only: "false"
    ```
